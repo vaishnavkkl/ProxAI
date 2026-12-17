@@ -217,11 +217,10 @@ export async function cacheSidecarFile(uri: string): Promise<string> {
  * and pass local URIs so the fetcher never HEADs them.
  */
 export async function cacheTokenizerSources(sources: ModelSources): Promise<ModelSources> {
-  return {
-    model: sources.model,
-    tokenizer: await cacheRemoteFile(sources.tokenizer),
-    tokenizerConfig: await cacheRemoteFile(sources.tokenizerConfig),
-  };
+  const [tokenizer, tokenizerConfig] = await Promise.all([
+    cacheRemoteFile(sources.tokenizer), cacheRemoteFile(sources.tokenizerConfig),
+  ]);
+  return { ...sources, tokenizer, tokenizerConfig };
 }
 
 export function countPteFiles(): number {
@@ -236,7 +235,17 @@ export function removeCachedModelSources(sources: ModelSources | null): number {
   if (!sources) {
     return 0;
   }
-  return removeNamedCacheFiles(cacheNamesForSources(sources));
+  // Variants in one family often share both tokenizer files.
+  const keep = new Set<string>();
+  for (const { sources: other } of CATALOG) {
+    if (!other || other.model === sources.model) continue;
+    if (other.tokenizer !== sources.tokenizer && other.tokenizerConfig !== sources.tokenizerConfig) continue;
+    if (findCachedFile(other.model)) {
+      keep.add(cacheNameFromUrl(other.tokenizer));
+      keep.add(cacheNameFromUrl(other.tokenizerConfig));
+    }
+  }
+  return removeNamedCacheFiles(cacheNamesForSources(sources).filter((name) => !keep.has(name)));
 }
 
 export function listRemovableLanguageModels(custom: {

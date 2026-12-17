@@ -1,4 +1,4 @@
-import type { IncomingMessage } from '@/utils/bank-parsers';
+import type { IncomingMessage } from '@/types/incoming-message';
 import { isCardMirrorMessage } from '@/utils/card-sms';
 import { securityReasons } from '@/utils/life-extraction';
 

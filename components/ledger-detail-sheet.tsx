@@ -12,7 +12,6 @@ import { borderRadius, colors, spacing } from '@/styles';
 import type { LedgerItem } from '@/types/ledger';
 import { formatInr } from '@/utils/format-inr';
 import { formatLedgerWhen } from '@/utils/format-when';
-import { accountOf } from '@/utils/bank-account';
 import { transactionReference } from '@/utils/information';
 
 type LedgerDetailSheetProps = {
@@ -24,14 +23,14 @@ export function LedgerDetailSheet({ item, onClose }: LedgerDetailSheetProps) {
   const [sourceId, setSourceId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const reference = item ? transactionReference(item) : null;
-  const title = item?.type === 'transaction' ? 'Transaction details' : 'Your details';
+  const title = 'Your details';
 
   return (
     <AppBottomSheet accessibilityLabel="Close item details" onClose={onClose} title={title} visible={item != null}>
       {item ? (
         <>
           <AppText variant="overline">
-            {item.type === 'transaction' ? (item.category === 'income' ? 'MONEY CREDITED' : 'MONEY DEBITED') : item.type}
+            {item.type}
           </AppText>
           <AppText variant="h2">{item.merchant ?? item.category}</AppText>
           {item.amount != null ? <AppText variant="h1">{formatInr(item.amount)}</AppText> : null}
@@ -39,13 +38,6 @@ export function LedgerDetailSheet({ item, onClose }: LedgerDetailSheetProps) {
             <AppText variant="labelRegular">When</AppText>
             <AppText variant="bodyRegular">{formatLedgerWhen(item.date)}</AppText>
           </View>
-          {item.type === 'transaction' ? (
-            <View style={styles.card}>
-              <AppText variant="labelRegular">Account</AppText>
-              <AppText>{accountOf(item).label}</AppText>
-              <AppText variant="caption">{item.category === 'income' ? 'Money received into this account' : 'Money paid from this account'}</AppText>
-            </View>
-          ) : null}
           {item.type === 'security' ? (
             <View style={styles.card}>
               <AppText variant="labelRegular">Why it needs attention</AppText>
@@ -54,7 +46,7 @@ export function LedgerDetailSheet({ item, onClose }: LedgerDetailSheetProps) {
           ) : null}
           {reference ? (
             <View style={styles.card}>
-              <AppText variant="labelRegular">{item.type === 'transaction' ? 'Transaction reference' : 'Booking / tracking reference'}</AppText>
+              <AppText variant="labelRegular">Booking / tracking reference</AppText>
               <AppText>{reference}</AppText>
             </View>
           ) : null}
@@ -75,7 +67,7 @@ export function LedgerDetailSheet({ item, onClose }: LedgerDetailSheetProps) {
                 style={styles.disclosure}>
                 <Ionicons color={colors.primary[600]} name={item.sourceKind === 'screenshot' ? 'image-outline' : 'chatbubble-outline'} size={20} />
                 <AppText style={styles.flex} variant="labelRegular">
-                  Source · {item.sender ?? 'SMS'}
+                  Source · {item.sender ?? 'Saved item'}
                 </AppText>
                 <Ionicons color={colors.primary[600]} name={sourceId === item.id ? 'chevron-up' : 'chevron-down'} size={20} />
               </Pressable>

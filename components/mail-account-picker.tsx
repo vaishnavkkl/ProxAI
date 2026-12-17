@@ -16,7 +16,7 @@ export function MailAccountPicker({ accounts, onPick, onSkip }: MailAccountPicke
   return (
     <AppBottomSheet accessibilityLabel="Skip calendar this time" onClose={onSkip} title="Which calendar account?" visible>
       <AppText variant="bodyRegular">
-        Choose the calendar to import. This does not connect your email inbox. SMS is still scanned either way.
+        Choose the calendar to import. This does not connect your email inbox.
       </AppText>
       {accounts.map((account) => (
         <Pressable

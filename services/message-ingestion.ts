@@ -5,11 +5,9 @@ import { useEventStore } from '@/store/event-store';
 import { useLifeStore } from '@/store/life-store';
 import { useProcessedStore } from '@/store/processed-store';
 import { useSubscriptionStore } from '@/store/subscription-store';
-import { useTransactionStore } from '@/store/transaction-store';
 import { countByType, toLedgerItem, uniqueLedgerItems } from '@/types/ledger';
 import { isKeepableItem, type ParsedItem } from '@/types/llm-output';
-import type { IncomingMessage } from '@/utils/bank-parsers';
-import { collapseCardTwins } from '@/utils/card-sms';
+import type { IncomingMessage } from '@/types/incoming-message';
 import { isUpcomingPlan } from '@/utils/information';
 import { hashMessage, hashMessageContent } from '@/utils/message-hash';
 import { splitForLlm } from '@/utils/message-filter';
@@ -22,7 +20,7 @@ function sourceKey(value: unknown): string {
   return value == null || value === '' ? '' : String(value);
 }
 
-/** Map a model batch onto one SMS. undefined means do not cache (retry next Refresh). */
+/** Map a model batch onto one input. undefined means do not cache (retry next Refresh). */
 export function matchLlmItems(result: ParsedItem[], message: IncomingMessage, chunk: IncomingMessage[]): ParsedItem[] | undefined {
   const id = String(message.id);
   const tagged = result.filter((item) => sourceKey(item.sourceId) === id);
@@ -108,8 +106,8 @@ export async function ingestMessagePage(messages: IncomingMessage[], modelKey: s
       }
     }
   }
-  const known = [...useTransactionStore.getState().items, ...useEventStore.getState().items, ...useSubscriptionStore.getState().items, ...useLifeStore.getState().items];
-  const clean = collapseCardTwins(parsed.filter(isKeepableItem), useTransactionStore.getState().items);
+  const known = [...useEventStore.getState().items, ...useSubscriptionStore.getState().items, ...useLifeStore.getState().items];
+  const clean = parsed.filter((item) => item.type !== 'transaction' && isKeepableItem(item));
   const items = clean.map((item) => {
     const message = fresh.find((row) => row.message.id === item.sourceId)?.message;
     const next = toLedgerItem({
@@ -124,7 +122,7 @@ export async function ingestMessagePage(messages: IncomingMessage[], modelKey: s
   const done = fresh.filter((entry) => !pending.has(entry.message.id));
   await persistParsedBatch({ items, processed: done.flatMap((entry) => [entry.hash, entry.content].map((hash) => ({ hash, sourceId: entry.message.id, receivedAt: entry.message.receivedAt ?? 0, sender: entry.message.sender }))) });
   processed.markMany(done.flatMap((entry) => [entry.hash, entry.content]));
-  for (const [type, state] of [['transaction', useTransactionStore.getState()], ['event', useEventStore.getState()], ['subscription', useSubscriptionStore.getState()]] as const) {
+  for (const [type, state] of [['event', useEventStore.getState()], ['subscription', useSubscriptionStore.getState()]] as const) {
     state.replaceAll(uniqueLedgerItems([...items.filter((item) => item.type === type), ...state.items]));
   }
   useLifeStore.getState().addMany(items);

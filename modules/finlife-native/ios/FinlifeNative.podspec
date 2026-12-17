@@ -1,8 +1,8 @@
 Pod::Spec.new do |s|
   s.name           = 'FinlifeNative'
   s.version        = '1.0.0'
-  s.summary        = 'Device memory and Android SMS helpers for FinLife'
-  s.description    = 'Device memory and Android SMS helpers for FinLife'
+  s.summary        = 'Device memory helpers for ProxAI'
+  s.description    = 'Device memory helpers for ProxAI'
   s.author         = 'FinLife'
   s.homepage       = 'https://docs.expo.dev'
   s.license        = 'MIT'

@@ -4,7 +4,6 @@ import { DEFAULT_WINDOWS, parseWindows, type ScheduleWindow } from '@/services/l
 import { DEFAULT_TTI_VARIANT, isTtiVariantId, type TtiVariantId } from '@/services/text-to-image-catalog';
 import type { OcrLanguage } from '@/services/screenshot-ocr';
 
-export type ScanLookbackMonths = 1 | 2 | 3 | 6;
 
 export type AppSettings = {
   offlineMode: boolean;
@@ -14,7 +13,6 @@ export type AppSettings = {
   customTokenizerUrl: string;
   customTokenizerConfigUrl: string;
   windows: ScheduleWindow[];
-  scanLookbackMonths: ScanLookbackMonths;
   googleAccount: string;
   remindersOn: boolean;
   ttiVariantId: TtiVariantId;
@@ -29,7 +27,6 @@ const KEYS = {
   customTokenizer: 'custom_tokenizer_url',
   customTokenizerConfig: 'custom_tokenizer_config_url',
   schedule: 'llm_schedule',
-  lookback: 'scan_lookback_months',
   googleAccount: 'google_account',
   reminders: 'reminders_on',
   ttiVariant: 'tti_variant_id',
@@ -44,7 +41,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customTokenizerUrl: '',
   customTokenizerConfigUrl: '',
   windows: DEFAULT_WINDOWS,
-  scanLookbackMonths: 1,
   googleAccount: '',
   remindersOn: true,
   ttiVariantId: DEFAULT_TTI_VARIANT,
@@ -67,7 +63,6 @@ export async function loadAppSettings(): Promise<AppSettings> {
     customTokenizer,
     customTokenizerConfig,
     schedule,
-    lookback,
     googleAccount,
     reminders,
     ttiVariant,
@@ -80,16 +75,12 @@ export async function loadAppSettings(): Promise<AppSettings> {
     getScanMeta(KEYS.customTokenizer),
     getScanMeta(KEYS.customTokenizerConfig),
     getScanMeta(KEYS.schedule),
-    getScanMeta(KEYS.lookback),
     getScanMeta(KEYS.googleAccount),
     getScanMeta(KEYS.reminders),
     getScanMeta(KEYS.ttiVariant),
     getScanMeta(KEYS.ocrLanguage),
   ]);
 
-  const lookbackMonths = Number(lookback);
-  const scanLookbackMonths: ScanLookbackMonths =
-    lookbackMonths === 2 || lookbackMonths === 3 || lookbackMonths === 6 ? lookbackMonths : 1;
 
   return {
     offlineMode: asFlag(offline, true),
@@ -99,7 +90,6 @@ export async function loadAppSettings(): Promise<AppSettings> {
     customTokenizerUrl: customTokenizer ?? '',
     customTokenizerConfigUrl: customTokenizerConfig ?? '',
     windows: parseWindows(schedule),
-    scanLookbackMonths,
     googleAccount: googleAccount ?? '',
     remindersOn: asFlag(reminders, true),
     ttiVariantId: ttiVariant && isTtiVariantId(ttiVariant) ? ttiVariant : DEFAULT_TTI_VARIANT,
@@ -132,9 +122,6 @@ export async function persistSetting<K extends keyof AppSettings>(key: K, value:
       return;
     case 'windows':
       await setScanMeta(KEYS.schedule, JSON.stringify(value));
-      return;
-    case 'scanLookbackMonths':
-      await setScanMeta(KEYS.lookback, String(value));
       return;
     case 'googleAccount':
       await setScanMeta(KEYS.googleAccount, String(value));

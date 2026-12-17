@@ -1,5 +1,5 @@
 import type { ParsedItem } from '@/types/llm-output';
-import type { IncomingMessage } from '@/utils/bank-parsers';
+import type { IncomingMessage } from '@/types/incoming-message';
 import { extractMessageDate } from '@/utils/message-date';
 import { firstAmount } from '@/utils/money-amount';
 

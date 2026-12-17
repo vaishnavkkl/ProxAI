@@ -104,9 +104,6 @@ export function ModelPicker() {
         {selected.label} · {selected.sizeHint}. Inference stays on this phone. If the files are already
         in Documents/react-native-executorch they are used as-is. Select a model, then tap Download in
         the header.
-        {ocrLanguage === 'ml'
-          ? ' Malayalam OCR is on, so only Malayalam chat models are listed.'
-          : ''}
       </AppText>
 
       {models.map((item) => {

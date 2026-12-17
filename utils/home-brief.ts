@@ -13,7 +13,7 @@ function nameOf(item: LedgerItem, fallback: string) {
   return raw.length > 24 ? `${raw.slice(0, 21).trim()}…` : raw;
 }
 
-export function dayBriefFacts(groups: Record<string, LedgerItem[] | undefined>, money?: { spend?: number }) {
+export function dayBriefFacts(groups: Record<string, LedgerItem[] | undefined>) {
   const lines: string[] = [];
   const today = groupItems(groups, 'Today').filter((item) => item.type !== 'transaction');
   const week = [...groupItems(groups, 'Tomorrow'), ...groupItems(groups, 'Next 7 days')].filter(
@@ -33,9 +33,6 @@ export function dayBriefFacts(groups: Record<string, LedgerItem[] | undefined>, 
   }
   for (const item of overdue.slice(0, 2)) {
     lines.push(`waiting: ${item.type} ${nameOf(item, item.type)}`);
-  }
-  if (money?.spend && money.spend > 0) {
-    lines.push(`month spend: ${Math.round(money.spend)}`);
   }
   return lines.join('\n');
 }
@@ -67,6 +64,6 @@ export function sanitizeDayBrief(raw: string, fallback: string) {
   return sentence.length > 220 ? `${sentence.slice(0, 217).trim()}…` : sentence;
 }
 
-export function localHomeBrief(groups: Record<string, LedgerItem[] | undefined>, money?: { spend?: number }) {
-  return dayBrief(groups, money);
+export function localHomeBrief(groups: Record<string, LedgerItem[] | undefined>) {
+  return dayBrief(groups);
 }

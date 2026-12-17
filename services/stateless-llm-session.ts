@@ -26,7 +26,7 @@ function generateBatch(
     });
     return { response, stats };
   } finally {
-    // Batch outputs never become context for an unrelated SMS batch.
+    // Batch outputs never become context for an unrelated screenshot batch.
     runner.reset();
   }
 }

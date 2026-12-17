@@ -10,13 +10,6 @@ export type NativeMemorySnapshot = {
   freedNativeBytes?: number;
 };
 
-export type NativeInboxRow = {
-  id: string;
-  sender: string;
-  body: string;
-  date: string;
-};
-
 export type NativeScreenshot = {
   id: string;
   uri: string;

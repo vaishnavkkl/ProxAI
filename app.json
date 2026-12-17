@@ -18,7 +18,6 @@
     },
     "android": {
       "permissions": [
-        "android.permission.READ_SMS",
         "android.permission.READ_CALENDAR",
         "android.permission.WRITE_CALENDAR",
         "android.permission.POST_NOTIFICATIONS",

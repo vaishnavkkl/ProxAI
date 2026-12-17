@@ -8,6 +8,29 @@ const Module = require('node:module');
 const ts = require('typescript');
 const { DatabaseSync } = require('node:sqlite');
 const root = path.resolve(__dirname, '..');
+
+test('article taps resolve Google News, strip navigation and fit the local context', async (t) => {
+  const { readArticle, articleText } = require('../services/chat-article.ts');
+  const body = 'Public transport services resumed today. '.repeat(90) + 'Last sentence.';
+  const pages = [
+    '<div data-n-a-ts="123" data-n-a-sg="abc"></div>',
+    JSON.stringify([['wrb.fr', 'Fbv4je', JSON.stringify(['garturlres', 'https://example.org/story'])]]),
+    '<form><nav><p>Menu</p></nav><article><p>' + body + '</p></article></form>',
+    '<title>Headline alone</title>',
+  ];
+  const mock = t.mock.method(globalThis, 'fetch', async () => new Response(pages.shift()));
+  const signal = new AbortController().signal;
+  const item = { title: 'Transit', url: 'https://news.google.com/rss/articles/ABC' };
+  const prompt = await readArticle(item, signal);
+  assert.equal(mock.mock.calls[2].arguments[0], 'https://example.org/story');
+  assert.match(prompt, /Public transport.*Last sentence/s);
+  assert.doesNotMatch(prompt, /Menu/);
+  assert.ok(Buffer.byteLength(prompt) + 320 < 2048);
+  assert.equal(articleText('<script type="application/ld+json">' + JSON.stringify({ articleBody: body }) + '</script>'), body);
+  await assert.rejects(readArticle({ ...item, url: 'https://example.org/blocked' }, signal), /Could not read/);
+  await assert.rejects(readArticle({ ...item, url: 'https://127.0.0.1/' }, signal), /Could not read/);
+  assert.equal(mock.mock.calls.length, 4);
+});
 const originalResolve = Module._resolveFilename;
 Module._resolveFilename = function (name, ...rest) {
   return originalResolve.call(this, name.startsWith('@/') ? path.join(root, name.slice(2)) : name, ...rest);
@@ -55,8 +78,6 @@ const { dayBriefFacts, sanitizeDayBrief, localHomeBrief } = require('../utils/ho
 const { toLedgerItem } = require('../types/ledger.ts');
 const { parseModelJson } = require('../utils/json-from-model.ts');
 const db = require('../services/database.ts');
-const { useTransactionStore } = require('../store/transaction-store.ts');
-const { accountOf, extractBankAccount, inBankAccount, listBankAccounts } = require('../utils/bank-account.ts');
 const { relevantEvents, normalizeEvent } = require('../utils/relevant-events.ts');
 const { confirmedRenewals } = require('../utils/renewals.ts');
 const receipt = new Date(2026, 8, 7, 10).getTime();
@@ -95,10 +116,10 @@ test('renewals ignore installed apps and stale promotions, merge notices and res
   assert.equal(confirmedRenewals([{ ...old, id: 'manual', sourceBody: undefined, note: 'Added by you', date: null }], {})[0].date, null);
 });
 
-test('all supported subscription packages are declared for Android visibility', () => {
-  const { subscriptionAppPackages } = require('../utils/subscription-apps.ts');
+test('Android no longer requests SMS or subscription package visibility', () => {
   const manifest = fs.readFileSync(path.join(root, 'modules/finlife-native/android/src/main/AndroidManifest.xml'), 'utf8');
-  for (const name of subscriptionAppPackages()) assert.ok(manifest.includes(`android:name="${name}"`), name);
+  assert.doesNotMatch(manifest, /READ_SMS|<package /);
+  assert.doesNotMatch(fs.readFileSync(path.join(root, 'app.json'), 'utf8'), /READ_SMS/);
 });
 
 test('dashboard balances urgent and upcoming plans, excludes transactions and caps visible items', () => {
@@ -121,8 +142,7 @@ test('dashboard balances urgent and upcoming plans, excludes transactions and ca
   assert.doesNotMatch(dayBrief(groups), /needs a quick review|items need a review/i);
   assert.match(dayBrief(groups), /is on today/);
   assert.match(dayBrief({ Today: [], Tomorrow: [], 'Next 7 days': [{ type: 'subscription', merchant: 'Netflix' }], Important: [], Overdue: [] }), /Netflix renews soon/);
-  assert.equal(dayBrief({ Today: [], Tomorrow: [], 'Next 7 days': [], Important: [], Overdue: [] }), 'Your week looks calm — nothing needs you right now. Add a plan or refresh messages whenever you like.');
-  assert.match(dayBrief({ Today: [], Tomorrow: [], 'Next 7 days': [], Important: [], Overdue: [] }, { spend: 4250 }), /spent/);
+  assert.equal(dayBrief({ Today: [], Tomorrow: [], 'Next 7 days': [], Important: [], Overdue: [] }), 'Your week looks calm — nothing needs you right now. Add a plan or refresh your calendar whenever you like.');
   assert.equal(glanceStatus(2, 1), '2 today');
   assert.equal(glanceStatus(0, 1), '1 to review');
   assert.equal(glanceStatus(0, 0), 'Caught up');
@@ -131,100 +151,6 @@ test('dashboard balances urgent and upcoming plans, excludes transactions and ca
   assert.match(dayBriefFacts(groups), /today: event/);
   assert.equal(sanitizeDayBrief('**Netflix** renews soon!\n\nMore text.', localHomeBrief({ Today: [], Important: [], Overdue: [] })), 'Netflix renews soon! More text.');
   assert.match(sanitizeDayBrief('One item needs a quick review today.', 'Fallback.'), /security note is waiting/i);
-});
-
-test('bank detection accepts exact bank headers and ignores unknown senders, wallets and payee handles', () => {
-  for (const sender of ['HDFCBK', 'VM-HDFCBK-S', 'AX-HDFCBK']) {
-    assert.equal(extractBankAccount(sender, 'A/c XX1234 debited INR 100').id, 'hdfc-1234');
-  }
-  for (const sender of ['VM-AMAZON-S', 'VM-PHONEPE-S', 'GPAY', 'PAYTM', 'AIRTEL', 'HDFCBKREWARD']) {
-    assert.equal(extractBankAccount(sender, 'A/c XX1234 debited INR 100 to shop@oksbi').brandId, 'unknown');
-  }
-  assert.equal(extractBankAccount('VM-SBIINB-S', 'A/c XX1234 paid INR 100 to HDFC Bank').brandId, 'sbi');
-  assert.equal(extractBankAccount('TEST', 'Paid merchant@sbi INR 100').brandId, 'unknown');
-  assert.equal(extractBankAccount('TEST', 'Paid Bob INR 100').brandId, 'unknown');
-});
-
-test('bank names use the most specific recognized institution', () => {
-  for (const [name, id] of [['South Indian Bank', 'southindian'], ['City Union Bank', 'cityunion'],
-    ['Central Bank of India', 'central'], ['State Bank of India', 'sbi'], ['Bank of India', 'boi'],
-    ['Punjab & Sind Bank', 'psb'], ['Bank of Maharashtra', 'bom'], ['Kerala Gramin Bank', 'keralagramin']]) {
-    assert.equal(extractBankAccount('TEST', `${name} A/c XX1234 debited INR 100`).id, `${id}-1234`);
-  }
-  assert.equal(extractBankAccount('TEST', 'HDFC Bank account XX1234 debited to ICICI Bank').id, 'hdfc-1234');
-});
-
-test('saved bank labels are canonical and unknown records remain only in consolidated view', () => {
-  const base = { id: 'saved', type: 'transaction', amount: 100, date: '2026-09-07', category: 'other', note: '' };
-  const unknown = { ...base, bankId: 'random-1234', bankLabel: 'Random Bank' };
-  assert.equal(accountOf(unknown).brandId, 'unknown');
-  assert.deepEqual(listBankAccounts([unknown]), []);
-  assert.equal(inBankAccount(unknown, null), true);
-  assert.equal(inBankAccount(unknown, 'random-1234'), false);
-  assert.equal(accountOf({ ...base, bankId: 'hdfc', bankLabel: 'An invented name' }).label, 'HDFC Bank');
-  assert.equal(accountOf({ ...unknown, sender: 'VM-CANBNK-S', sourceBody: 'A/c XX9876 debited INR 100' }).id, 'canara-9876');
-});
-
-test('card-only alerts never become bank accounts, including saved issuer IDs without the original SMS', () => {
-  const base = { id: 'card', type: 'transaction', amount: 100, date: '2026-09-07', category: 'other', note: '', bankId: 'hdfc-1234' };
-  const cards = [
-    { ...base, sourceBody: 'HDFC Credit Card XX1234 spent INR 100' },
-    { ...base, sourceBody: 'HDFC Card ending in XX1234 used for INR 100' },
-    { ...base, sourceBody: 'HDFC Card XX1234 used for INR 100' },
-    { ...base, sender: 'VM-SBICRD-S', sourceBody: 'Spent INR 100 at Store' },
-    { ...base, bankId: 'sbicrd-1234' },
-    { ...base, bankLabel: 'HDFC Credit Card' },
-    { ...base, bankLabel: 'Kotak Card' },
-    { ...base, bankId: 'sbi', note: 'Debit from VM-SBICRD-S' },
-  ];
-  assert.deepEqual(listBankAccounts(cards), []);
-  for (const card of cards) assert.equal(accountOf(card).brandId, 'unknown');
-});
-
-test('debit-card and reference numbers do not create account suffixes; real account numbers do', () => {
-  const base = { id: 'debit', type: 'transaction', amount: 100, date: '2026-09-07', category: 'other', note: '', bankId: 'hdfc-1234' };
-  assert.equal(accountOf({ ...base, sourceBody: 'HDFC debit card XX1234 used for INR 100' }).id, 'hdfc');
-  assert.equal(accountOf({ ...base, sourceBody: 'A/c XX5678 debited INR 100 using debit card XX1234' }).id, 'hdfc-5678');
-  assert.equal(extractBankAccount('HDFCBK', 'INR 100 paid. Ref XX1234').id, 'hdfc');
-  assert.equal(extractBankAccount('HDFCBK', 'Account 123456789012 debited INR 100').id, 'hdfc-9012');
-  const account = (last4) => ({ ...base, sourceBody: `HDFC account XX${last4} debited INR 100` });
-  const now = new Date(2026, 8, 9);
-  assert.deepEqual(listBankAccounts([account('1234'), account('5678')], now).map((item) => item.id), ['hdfc-1234', 'hdfc-5678']);
-  const debit = { ...base, sourceBody: 'HDFC debit card XX9999 spent INR 100' };
-  const accounts = listBankAccounts([account('1234'), debit], now);
-  assert.equal(accounts.length, 1);
-  assert.equal(accounts[0].id, 'hdfc');
-  assert.equal(accounts[0].spend, 200);
-  assert.equal(accounts[0].count, 2);
-});
-
-test('finance excludes card and food-app records on load and scan without deleting originals', () => {
-  const base = { type: 'transaction', amount: 100, date: '2026-09-07', category: 'other', note: '', merchant: 'Grocer', bankId: 'hdfc', bankLabel: 'HDFC Bank' };
-  const rows = [
-    { ...base, id: 'salary', amount: 42000, category: 'income', merchant: 'Salary' },
-    { ...base, id: 'debit', sourceBody: 'Rs.100 spent using HDFC debit card at Grocer' },
-    { ...base, id: 'swiggy', merchant: 'SWIGGY', bankId: 'swiggy', bankLabel: 'Swiggy' },
-    { ...base, id: 'zomato', sourceBody: 'A/c debited Rs.100 at ZOMATO' },
-    { ...base, id: 'card', sourceBody: 'Rs.100 spent using HDFC Credit Card XX1234' },
-    { ...base, id: 'legacy-card', note: 'Credit-card payment' },
-    { ...base, id: 'card-sender', sender: 'VM-SBICRD-S', bankId: 'sbi', bankLabel: 'SBI' },
-    { ...base, id: 'legacy-food', review: 'Debit from AX-ZOMATO-S' },
-  ];
-  const store = useTransactionStore.getState();
-  store.replaceAll(rows);
-  assert.deepEqual(useTransactionStore.getState().financeItems.map((item) => item.id), ['salary', 'debit']);
-  assert.equal(useTransactionStore.getState().items.length, rows.length);
-  const accounts = listBankAccounts(useTransactionStore.getState().financeItems, new Date(2026, 8, 9));
-  assert.equal(accounts.length, 1);
-  assert.equal(accounts[0].income, 42000);
-  assert.equal(accounts[0].spend, 100);
-  store.replaceAll([]);
-  store.addMany([...rows, { ...base, type: 'delivery', id: 'delivery' }]);
-  store.addMany(rows);
-  assert.deepEqual(useTransactionStore.getState().financeItems.map((item) => item.id), ['salary', 'debit']);
-  assert.equal(useTransactionStore.getState().items.length, rows.length);
-  store.replaceAll([]);
-  assert.equal(useTransactionStore.getState().financeItems.length, 0);
 });
 
 for (const [body, type, date] of [
@@ -259,15 +185,15 @@ test('PNR and rupee amounts survive extraction', () => {
 });
 test('card due notice becomes a bill, never spending', () => assert.deepEqual(parse('HDFC credit card total amount due INR 4250 payment due Sep 10').map((item) => item.type), ['bill']));
 test('card payment acknowledgement still drops', () => assert.equal(parse('Payment of Rs.8000 received on your HDFC Credit Card XX1234. Total Amt Due Rs.0').length, 0));
-test('bank debit remains a transaction', () => {
+test('bank debits no longer create transactions', () => {
   const item = parse('HDFC Bank: Rs.450 debited from A/c XX1234 at SWIGGY. Avl Bal Rs.12000').find((entry) => entry.type === 'transaction');
-  assert.equal(item.amount, 450); assert.equal(item.category, 'dining');
+  assert.equal(item, undefined);
 });
-test('renewal and actual debit in one SMS both survive', () => {
+test('keep the renewal reminder without recording the debit', () => {
   const types = parse('Rs.499 debited from account for Netflix subscription renews Sep 15').map((item) => item.type);
-  assert.ok(types.includes('subscription')); assert.ok(types.includes('transaction'));
+  assert.ok(types.includes('subscription')); assert.ok(!types.includes('transaction'));
 });
-test('salary income preserved', () => assert.equal(parse('A/c XX1234 credited INR 42000. Info SALARY')[0].category, 'income'));
+test('salary deposits are ignored', () => assert.deepEqual(parse('A/c XX1234 credited INR 42000. Info SALARY'), []));
 test('security runs before card mirror and spam filters', () => {
   const items = parse('Your bank credit card account will be blocked. Update KYC immediately https://bit.ly/fake');
   assert.equal(items[0].type, 'security'); assert.equal(items[0].amount, null);
@@ -398,25 +324,6 @@ test('SQL persistence round trip, deduplication, corrections, and reset', async 
   assert.deepEqual(await db.loadItemStates(), {});
 });
 
-test('reloading saved transactions fixes the account list without deleting records or requiring a rescan', async () => {
-  await db.clearLedgerTables();
-  const base = { type: 'transaction', amount: 100, date: '2026-09-07', category: 'other', note: '', merchant: 'Grocer' };
-  const rows = [
-    { ...base, id: 'bank', bankId: 'hdfc-1234', bankLabel: 'Wrong old label', sender: 'VM-HDFCBK-S', sourceBody: 'A/c XX5678 debited INR 100' },
-    { ...base, id: 'unknown', bankId: 'random', bankLabel: 'RANDOM' },
-    { ...base, id: 'card', bankId: 'sbi', bankLabel: 'State Bank of India', sender: 'VM-SBICRD-S', sourceBody: 'Spent INR 100 at Grocer' },
-  ];
-  await db.persistParsedBatch({ items: rows, processed: [] });
-  const restored = await db.loadTransactions();
-  assert.equal(restored.length, 3);
-  assert.deepEqual(listBankAccounts(restored).map((account) => account.label), ['HDFC Bank']);
-  assert.equal(accountOf(restored.find((item) => item.id === 'bank')).id, 'hdfc-5678');
-  useTransactionStore.getState().replaceAll(restored);
-  assert.deepEqual(useTransactionStore.getState().financeItems.map((item) => item.id).sort(), ['bank', 'unknown']);
-  useTransactionStore.getState().replaceAll([]);
-  await db.clearLedgerTables();
-});
-
 const { extractScreenshot } = require('../utils/screenshot-extraction.ts');
 const { ingestMessagePage } = require('../services/message-ingestion.ts');
 const { readExtraction, writeExtraction } = require('../services/extraction-cache.ts');
@@ -428,7 +335,7 @@ const { hashMessageContent } = require('../utils/message-hash.ts');
 const { parseCompleteModelJson } = require('../utils/json-from-model.ts');
 async function resetScanTest() {
   await db.clearLedgerTables();
-  for (const state of [useProcessedStore.getState(), useLifeStore.getState(), useEventStore.getState(), useSubscriptionStore.getState(), useTransactionStore.getState()]) state.replaceAll([]);
+  for (const state of [useProcessedStore.getState(), useLifeStore.getState(), useEventStore.getState(), useSubscriptionStore.getState()]) state.replaceAll([]);
 }
 
 test('screenshot extraction anchors relative dates to capture time and retains image provenance', () => {
@@ -625,71 +532,18 @@ test('catalog keeps the recommended default and lists extra ExecuTorch exports',
   assert.equal(DEFAULT_MODEL_ID, 'qwen2_5_0_5b');
   assert.equal(getCatalogModel('qwen2_5_0_5b').recommended, true);
   assert.equal(getCatalogModel('not-a-model').id, DEFAULT_MODEL_ID);
+  for (const id of ['smollm2_1_7b', 'qwen2_5_3b', 'qwen3_4b', 'qwen2_5_0_5b_bf16']) {
+    const model = getCatalogModel(id);
+    assert.equal(model.id, id);
+    assert.match(model.sources.model, /\/xnnpack\/.*\.pte$/);
+    assert.ok(model.modelBytes > 0);
+  }
   for (const id of ['smollm2_135m_bf16', 'hammer2_1_0_5b', 'qwen3_0_6b', 'qwen3_1_7b', 'qwen3_5_2b', 'llama3_2_1b', 'lfm2_5_1_2b', 'phi4_mini_4b', 'gemma4_e2b', 'lfm2_5_vl_450m']) {
     assert.ok(CATALOG.some((item) => item.id === id), id);
   }
   assert.equal(getCatalogModel('smollm2_135m_bf16').compact, true);
   assert.equal(getCatalogModel('hammer2_1_0_5b').compact, true);
   assert.equal(getCatalogModel('gemma4_e2b').sources.model.includes('/xnnpack/'), true);
-});
-
-test('chat answers from the user snapshot when the question is about them', () => {
-  const runtime = fs.readFileSync(path.join(root, 'services/llm-runtime-executorch.ts'), 'utf8');
-  const prompts = fs.readFileSync(path.join(root, 'utils/coach-prompts.ts'), 'utf8');
-  assert.match(runtime, /SNAPSHOT is their saved plans/);
-  assert.match(runtime, /answer from SNAPSHOT/);
-  assert.match(runtime, /saved plans on this phone/);
-  assert.match(runtime, /currentSnapshot && currentSnapshot !== coachSnapshotInSession/);
-  assert.match(runtime, /those stay in Finance/);
-  assert.match(prompts, /questionNeedsUserData/);
-});
-
-test('assistant prompts cover life and money', () => {
-  const { detectCoachTopic, nextCoachPrompts } = require('../utils/coach-prompts.ts');
-  const { coachSnapshot, buildSpendPlan, fallbackCoachReply, coachDisplayedReply } = require('../utils/spend-coach.ts');
-  assert.equal(detectCoachTopic('What is on my agenda today?'), 'today');
-  assert.equal(detectCoachTopic('What tasks still need me?'), 'tasks');
-  assert.equal(detectCoachTopic('How much can I spend each day?'), 'daily');
-  const plan = buildSpendPlan([], 40000, []);
-  const prompts = nextCoachPrompts(null, plan);
-  assert.ok(prompts.some((item) => /agenda/i.test(item)));
-  const now = new Date(2026, 8, 9);
-  const life = [{ id: 'a', type: 'action', merchant: 'College form', date: '2026-09-10', amount: null, category: 'action', note: 'x', sourceId: 'a' }];
-  const snapshot = coachSnapshot({
-    plan,
-    categories: [],
-    transactions: [],
-    expenses: [],
-    subscriptions: [],
-    events: [],
-    life,
-  });
-  assert.match(snapshot, /Tasks:/);
-  assert.match(snapshot, /College form/);
-  assert.doesNotMatch(snapshot, /Paycheck|Spend rows|Bank accounts|₹/);
-  assert.doesNotMatch(nextCoachPrompts(null, plan).join('\n'), /income compare|₹|spend each day/i);
-  assert.equal(require('../utils/coach-prompts.ts').questionNeedsUserData('How much can I spend each day?'), false);
-  assert.equal(require('../utils/coach-prompts.ts').questionNeedsUserData('What tasks still need me?'), true);
-  const money = fallbackCoachReply(plan, 'How much can I spend each day?', life, now);
-  assert.match(money, /Finance/);
-  assert.doesNotMatch(money, /₹|40000|paycheck/i);
-  const picker = fs.readFileSync(path.join(root, 'components/model-picker.tsx'), 'utf8');
-  const coachUi = fs.readFileSync(path.join(root, 'screens/coach/index.tsx'), 'utf8');
-  assert.match(picker, /Malayalam supported/);
-  assert.doesNotMatch(picker, /മലയാളം/);
-  assert.match(coachUi, /Malayalam supported/);
-  assert.doesNotMatch(require('../services/model-catalog.ts').getCatalogModel('qwen3_0_6b_malayalam').label, /Malayalam ·/);
-  const agenda = fallbackCoachReply(plan, 'What is on my agenda today?', life, now);
-  assert.match(agenda, /College form/);
-  assert.doesNotMatch(agenda, /On your list/);
-  const pastBill = [{ id: 'b', type: 'bill', merchant: 'Electricity bill', date: '2026-09-01', amount: 1240, category: 'bills', note: 'x', sourceId: 'b' }];
-  assert.doesNotMatch(fallbackCoachReply(plan, 'What is on my agenda today?', pastBill, now), /Electricity/);
-  assert.match(coachDisplayedReply('', 'Coming up: College form.', false, 'Qwen is not on this phone yet.'), /not on this phone/);
-  assert.doesNotMatch(coachDisplayedReply('', 'Coming up: College form.', false, 'Qwen is not on this phone yet.'), /Coming up/);
-  assert.match(coachDisplayedReply('Keep ₹200 today.', 'Coming up: College form.', true), /Keep/);
-  const { clipCoachSnapshot } = require('../utils/coach-prompts.ts');
-  assert.equal(clipCoachSnapshot('short'), 'short');
-  assert.match(clipCoachSnapshot('x'.repeat(1600), 20), /truncated/);
 });
 
 test('OCR splits around unidentified symbols but keeps ordinary punctuation', () => {
@@ -875,7 +729,6 @@ test('leaving chat unloads RAM, asks first, and never stacks a second chat scree
   const layout = fs.readFileSync(path.join(root, 'app/_layout.tsx'), 'utf8');
   const open = fs.readFileSync(path.join(root, 'utils/open-coach.ts'), 'utf8');
   const life = fs.readFileSync(path.join(root, 'components/life-agenda.tsx'), 'utf8');
-  const finance = fs.readFileSync(path.join(root, 'screens/finance/index.tsx'), 'utf8');
   const shots = fs.readFileSync(path.join(root, 'screens/screenshots/index.tsx'), 'utf8');
   const detail = fs.readFileSync(path.join(root, 'components/screenshot-detail-sheet.tsx'), 'utf8');
   const release = runtime.slice(runtime.indexOf('async function releaseCoachSession'), runtime.indexOf('async function switchOnDeviceModel'));
@@ -889,14 +742,11 @@ test('leaving chat unloads RAM, asks first, and never stacks a second chat scree
   assert.doesNotMatch(release, /delay\(700\)/);
   assert.doesNotMatch(layout, /getId=\{\(\) => 'coach'\}/);
   assert.match(layout, /dangerouslySingular/);
-  assert.match(open, /navigate\('\/coach'/);
-  assert.match(open, /dangerouslySingular: true/);
+  assert.ok(open.includes("navigate('/(tabs)/chat'"));
   assert.match(life, /openCoach/);
-  assert.match(finance, /openCoach/);
   assert.match(shots, /openCoach/);
   assert.match(detail, /openCoach/);
   assert.doesNotMatch(life, /router\.push\('\/coach'/);
-  assert.doesNotMatch(finance, /push\('\/coach'/);
   assert.doesNotMatch(shots, /push\('\/coach'/);
   assert.doesNotMatch(detail, /push\('\/coach'/);
 });
@@ -916,7 +766,7 @@ test('one native model slot: LLM load unloads vision, image gen unloads the LLM'
   assert.match(runtime, /unloadVisionFromMemory/);
   assert.match(runtime, /occupyInference\('llm'\)/);
   assert.match(runtime, /Could not unload the image generator/);
-  assert.match(tti, /exclusiveInference/);
+  assert.match(tti, /runModelTask/);
   assert.match(tti, /releaseLlmSlot/);
   assert.match(tti, /occupyInference\('tti'\)/);
   assert.match(tti, /createSdxsTextToImage/);
@@ -926,7 +776,7 @@ test('one native model slot: LLM load unloads vision, image gen unloads the LLM'
   assert.match(slot, /Nested calls deadlock/);
   const brief = fs.readFileSync(path.join(root, 'services/home-brief.ts'), 'utf8');
   assert.doesNotMatch(brief, /text-to-image/);
-  assert.match(brief, /store\.imageBusy/);
+  assert.doesNotMatch(brief, /askCoach/);
 });
 
 test('home greeting uses a typed brief and keeps OCR chat and imagine tiles', () => {
@@ -982,15 +832,15 @@ test('imagine composes look and detail tokens and parses seeds', () => {
   assert.equal(DEFAULT_IMAGINE_DETAIL, 'balanced');
   assert.equal(
     enhanceImaginePrompt('A cup of chai', 'photo', 'balanced'),
-    'A cup of chai, photorealistic, 8k',
+    'A cup of chai, photorealistic, 8k, balanced composition',
   );
   assert.equal(
     enhanceImaginePrompt('A photorealistic cup of chai, 8k', 'photo', 'balanced'),
-    'A photorealistic cup of chai, 8k',
+    'A photorealistic cup of chai, 8k, balanced composition',
   );
-  assert.equal(applyImagineStyle('book', 'photo', 'balanced'), 'book, photorealistic, 8k');
+  assert.equal(applyImagineStyle('book', 'photo', 'balanced'), 'book, photorealistic, 8k, balanced composition');
   assert.equal(applyImagineStyle('book, photorealistic, 8k', 'cinema', 'extra'), 'book, cinematic lighting, highly detailed, sharp focus');
-  assert.equal(applyImagineStyle('book, cinematic lighting', 'natural', 'balanced'), 'book');
+  assert.equal(applyImagineStyle('book, cinematic lighting', 'natural', 'balanced'), 'book, natural lighting, balanced composition');
   assert.match(boostImaginePrompt('book', 'photo', 'balanced'), /photorealistic photograph of book/i);
   assert.match(boostImaginePrompt('book', 'photo', 'balanced'), /centered subject/);
   assert.match(boostImaginePrompt('A Kerala backwater', 'watercolor', 'extra'), /watercolor painting of Kerala backwater/i);
@@ -998,11 +848,11 @@ test('imagine composes look and detail tokens and parses seeds', () => {
   assert.equal(imagineSuggestions('')[0].label, 'Backwater');
   assert.deepEqual(
     imagineSuggestions('A watercolor Kerala backwater at dusk').map((item) => item.label),
-    ['Closer', 'Night', 'Rain', 'Wider'],
+    ['Wider', 'Sunrise', 'Miniature', 'Monochrome'],
   );
   assert.equal(imagineSceneBase('A close-up of A Kerala backwater, photorealistic, 8k'), 'A Kerala backwater');
-  assert.match(nextImaginePrompt('A Kerala backwater', 0), /close-up/i);
-  assert.match(nextImaginePrompt('A Kerala backwater', 1), /at night/i);
+  assert.equal(nextImaginePrompt('A Kerala backwater', 0), imagineSuggestions('A Kerala backwater')[0].prompt);
+  assert.equal(nextImaginePrompt('A Kerala backwater', 1), imagineSuggestions('A Kerala backwater')[1].prompt);
   assert.notEqual(nextImaginePrompt('A Kerala backwater', 0), nextImaginePrompt('A Kerala backwater', 1));
   const imagineScreen = fs.readFileSync(path.join(root, 'screens/imagine/index.tsx'), 'utf8');
   const generating = fs.readFileSync(path.join(root, 'components/imagine-generating.tsx'), 'utf8');
@@ -1011,10 +861,10 @@ test('imagine composes look and detail tokens and parses seeds', () => {
   assert.match(imagineScreen, /imagineSuggestions/);
   assert.match(imagineScreen, /useAnimatedScrollHandler/);
   assert.match(imagineScreen, /PREVIEW_MAX/);
-  assert.match(imagineScreen, /takeNextImaginePrompt/);
+  assert.match(imagineScreen, /lastImaginePrompt/);
   assert.match(imagineScreen, /rememberImaginePrompt/);
-  assert.match(imagineScreen, /applyImagineStyle/);
-  assert.match(imagineScreen, /boostImaginePrompt/);
+  assert.match(imagineScreen, /enhanceImaginePrompt/);
+  assert.match(imagineScreen, /hydrateImaginePrompt/);
   assert.match(imagineScreen, /generateTextToImage\(sent/);
   assert.match(hydrate, /hydrateImaginePrompt/);
   assert.match(generating, /Creating image/);
@@ -1023,7 +873,7 @@ test('imagine composes look and detail tokens and parses seeds', () => {
   assert.match(generating, /COLS = 16/);
   assert.match(generating, /PixelCell/);
   assert.match(imagineScreen, /previewSheet/);
-  assert.match(imagineScreen, /requestAnimationFrame/);
+  assert.match(imagineScreen, /paintFeedback/);
   assert.doesNotMatch(generating, /react-native-reanimated/);
   assert.doesNotMatch(generating, /BlurWave/);
   assert.doesNotMatch(generating, /Traveler/);
@@ -1197,7 +1047,7 @@ test('Malayalam model preset shares verified Qwen3 files and Malayalam text surv
   assert.deepEqual(preset.sources, getCatalogModel('qwen3_0_6b').sources);
   assert.equal(isMalayalamChatModel('qwen3_0_6b_malayalam'), true);
   assert.equal(isMalayalamChatModel('qwen2_5_0_5b'), false);
-  assert.ok(chatCatalogForOcr('ml').every((item) => item.malayalam || item.id === 'custom'));
+  assert.deepEqual(chatCatalogForOcr('ml').map(m => m.id).sort(), chatCatalogForOcr('en').map(m => m.id).sort());
   assert.ok(chatCatalogForOcr('ml').some((item) => item.id === 'qwen3_0_6b_malayalam'));
   assert.ok(chatCatalogForOcr('en').some((item) => item.id === 'qwen2_5_0_5b'));
   const { useSettingsStore } = require('../store/settings-store.ts');
@@ -1226,7 +1076,8 @@ test('Malayalam model preset shares verified Qwen3 files and Malayalam text surv
   assert.match(shots, /From camera/);
   assert.doesNotMatch(shots, /actionRow/);
   assert.match(coach, /chatModelsForOcr/);
-  assert.match(coach, /ensureChatModelForOcr/);
+  assert.doesNotMatch(coach, /ensureChatModelForOcr/);
+  assert.match(coach, /await downloadSelectedModel/);
   const { trimModelLoop } = require('../utils/model-repetition.ts');
   const text = 'നാളെ രാവിലെ മീറ്റിംഗ് ഉണ്ട്.';
   assert.equal(trimModelLoop(`${text} ${text} ${text}`), text);
@@ -1234,10 +1085,6 @@ test('Malayalam model preset shares verified Qwen3 files and Malayalam text surv
   assert.equal(require('../utils/model-output.ts').cleanCoachOutput(`<|im_start|>assistant\n${text}<|im_end|>`), text);
   assert.equal(require('../utils/ocr-blocks.ts').ocrTextBlocks(text)[0].text, text);
   assert.equal(require('../utils/message-filter.ts').isWorthLlm(message(text)), true);
-  const { selectCoachSnapshot } = require('../utils/coach-prompts.ts');
-  const relevant = selectCoachSnapshot(`Month: September\nSpend rows: ${'Purchase 100; '.repeat(150)}\nTasks: Submit form\nTravel: Train tomorrow`, 'എനിക്ക് ചെയ്യാനുള്ള കാര്യങ്ങൾ എന്തൊക്കെയാണ്?');
-  assert.match(relevant, /Submit form/);
-  assert.doesNotMatch(relevant, /Purchase/);
 });
 
 test('bundled Malayalam and English OCR models match the pinned upstream assets', () => {
@@ -1267,23 +1114,21 @@ test('coach output hides ChatML headers at every streaming boundary', () => {
   assert.equal(cleanCoachOutput('<thinking>notes</thinking>\nKeep ₹200.'), 'Keep ₹200.');
 });
 
-test('coach context keeps relevant plans ahead of long finance rows', () => {
-  const { selectCoachSnapshot, coachContextReserve } = require('../utils/coach-prompts.ts');
-  const snapshot = `Month: September\nSpend rows: ${'Purchase 100; '.repeat(150)}\nTasks: Submit college form\nTravel: Train on Friday\nDeliveries: Parcel tomorrow`;
-  const tasks = selectCoachSnapshot(snapshot, 'What tasks still need me?');
-  assert.match(tasks, /Submit college form/);
-  assert.doesNotMatch(tasks, /Purchase/);
-  const agenda = selectCoachSnapshot(snapshot, 'What is on my agenda today?');
-  assert.match(agenda, /Train on Friday/);
-  assert.match(agenda, /Parcel tomorrow/);
-  assert.ok(agenda.length < 200);
-  assert.match(selectCoachSnapshot('Month: September', 'What tasks still need me?'), /No saved details/);
-  assert.equal(selectCoachSnapshot('Some other useful data', 'Summarize this'), '');
-  assert.equal(selectCoachSnapshot(snapshot, 'What is a haiku?'), '');
-  const { questionNeedsUserData } = require('../utils/coach-prompts.ts');
-  assert.equal(questionNeedsUserData('What tasks still need me?'), true);
-  assert.equal(questionNeedsUserData('What is a haiku?'), false);
-  assert.equal(questionNeedsUserData('How much can I spend each day?'), false);
+test('context handoff preserves the current question and fits multilingual excerpts', () => {
+  const { resumeConversation, inputBytes } = require('../utils/coach-prompts.ts');
+  const turns = Array.from({ length: 12 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', text: 'turn-' + i + ' ' + '🍵'.repeat(500),
+  }));
+  const restored = resumeConversation(turns, '', 'Continue', 1024);
+  assert.match(restored, /turn-0 /);
+  assert.match(restored, /turn-11 /);
+  assert.ok(restored.endsWith('User: Continue'));
+  assert.ok(inputBytes(restored) + 320 <= 1024);
+  assert.equal(resumeConversation([], 'previous chat', 'Hello', 4096), 'Hello');
+});
+
+test('chat reserves context for multilingual input', () => {
+  const { coachContextReserve } = require('../utils/coach-prompts.ts');
   assert.equal(coachContextReserve('Short follow-up'), 512);
   assert.ok(coachContextReserve('₹'.repeat(200)) > coachContextReserve('a'.repeat(200)));
 });
@@ -1304,6 +1149,11 @@ test('chat messages remain pending until completion and keep their pin identity'
   const { useCoachStore } = require('../store/coach-store.ts');
   useCoachStore.getState().startNewChat();
   const bubble = useCoachStore.getState().append('assistant', 'First', true);
+  const ids = useCoachStore.getState().messageIds;
+  assert.deepEqual(ids, [bubble.id]);
+  useCoachStore.getState().setStatus('Preparing conversation context');
+  useCoachStore.getState().setStatus('Writing');
+  useCoachStore.getState().setStatus('Writing');
   useCoachStore.getState().patch(bubble.id, 'First token');
   assert.equal(useCoachStore.getState().messages[0].pending, true);
   useCoachStore.getState().finish(bubble.id);
@@ -1311,8 +1161,27 @@ test('chat messages remain pending until completion and keep their pin identity'
   assert.equal(done.pending, false);
   assert.equal(done.id, bubble.id);
   assert.equal(done.text, 'First token');
+  assert.deepEqual(done.steps, ['Preparing conversation context', 'Writing']);
+  assert.ok(done.elapsedMs >= 0);
   assert.ok(done.at >= bubble.at);
+  useCoachStore.getState().markTruncated(done.id);
+  assert.equal(useCoachStore.getState().messages[0].truncated, true);
+  useCoachStore.getState().resume(done.id, done.text);
+  assert.equal(useCoachStore.getState().messages[0].text, 'First token');
+  assert.equal(useCoachStore.getState().messages[0].pending, true);
+  useCoachStore.getState().resume(done.id, '');
+  assert.equal(useCoachStore.getState().messages[0].text, '');
+  assert.equal(useCoachStore.getState().messages.length, 1);
+  assert.equal(useCoachStore.getState().messageIds, ids);
+  const first = useCoachStore.getState().messages[0];
+  const next = useCoachStore.getState().append('assistant', '', true);
+  const updatedIds = useCoachStore.getState().messageIds;
+  assert.deepEqual(updatedIds, [first.id, next.id]);
+  useCoachStore.getState().patch(next.id, 'Streaming');
+  assert.equal(useCoachStore.getState().messages[0], first);
+  assert.equal(useCoachStore.getState().messageIds, updatedIds);
   useCoachStore.getState().startNewChat();
+  assert.deepEqual(useCoachStore.getState().messageIds, []);
   useCoachStore.getState().finish(bubble.id);
   assert.equal(useCoachStore.getState().messages.length, 0);
 });
@@ -1328,7 +1197,8 @@ test('language download does not hold the inference queue and Stop cancels witho
     const downloads = require('../store/model-download-store.ts');
     const gate = queued ? new Promise(() => {}) : Promise.resolve();
     const modules = {
-      '@/utils/app-runtime': { canUseNativeLlm: () => true },
+      '@/services/model-deadline': { isModelTaskDraining: () => false, runModelTask: (work) => work(new AbortController().signal) },
+    '@/utils/app-runtime': { canUseNativeLlm: () => true },
       '@/services/inference-slot': { exclusiveInference: (work) => gate.then(work) },
       '@/store/model-download-store': downloads,
       '@/store/settings-store': { useSettingsStore: { getState: () => ({ modelId: 'custom' }) } },
@@ -1374,6 +1244,7 @@ test('image downloads preserve scan state and do not occupy native inference', a
   let signal;
   let resolveTransfer;
   const modules = {
+    '@/services/model-deadline': { isModelTaskDraining: () => false, runModelTask: (work) => work(new AbortController().signal) },
     '@/utils/app-runtime': { canUseNativeLlm: () => true },
     '@/store/model-download-store': downloads,
     '@/store/ui-store': { useUiStore },
@@ -1418,7 +1289,19 @@ test('image downloads preserve scan state and do not occupy native inference', a
   useUiStore.getState().setProcessing(false);
 });
 
-test('coach disables native echo and reuses context without duplicating snapshots', async () => {
+test('news grounding uses fresh deduplicated headlines and excludes unrelated links', () => {
+  const { parseNews, newsQuestion } = require('../services/chat-news.ts');
+  const item = (name, day, host = 'news.google.com') =>
+    '<item><title>' + name + '</title><link>https://' + host + '/rss/articles/123</link><pubDate>' + day + '</pubDate></item>';
+  const feed = item('A &amp; B', '2026-01-11').repeat(2) + item('Old', '2025-11-01') + item('Other', '2026-01-11', 'example.org');
+  const items = parseNews(feed, Date.parse('2026-01-12'));
+  assert.equal(items.length, 1);
+  assert.equal(items[0].title, 'A & B');
+  assert.match(newsQuestion('Updates?', items), /A & B/);
+  assert.doesNotMatch(newsQuestion('Updates?', items), /https:/);
+});
+
+test('chat sends raw questions without a system prompt and reuses context', async () => {
   const vm = require('node:vm');
   const code = ts.transpileModule(fs.readFileSync(path.join(root, 'services/llm-runtime-executorch.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -1434,11 +1317,12 @@ test('coach disables native echo and reuses context without duplicating snapshot
   const sent = [];
   const measurements = [];
   const modules = {
+    '@/services/model-deadline': { isModelTaskDraining: () => false, runModelTask: (work) => work(new AbortController().signal) },
     '@/utils/app-runtime': { canUseNativeLlm: () => true },
     '@/services/inference-slot': { exclusiveInference: (work) => Promise.resolve().then(work), occupyInference() {}, releaseInference() {} },
     '@/services/vision-slot': { unloadVisionFromMemory: async () => {}, isVisionLoaded: () => false },
     '@/services/finlife-native': { getFinlifeNative: () => null },
-    '@/services/llm-metrics': { recordLlmReplyMetrics: (value) => measurements.push(value) },
+    '@/services/llm-metrics': { clearChatMetrics() {}, useLlmMetricsStore: { setState() {} }, recordLlmReplyMetrics: (value) => measurements.push(value) },
     '@/store/ui-store': { useUiStore: { getState: () => ({ setModelInRam() {} }) } },
     '@/store/settings-store': { useSettingsStore: { getState: () => ({ modelId: 'custom' }) } },
     '@/services/model-catalog': {
@@ -1453,20 +1337,22 @@ test('coach disables native echo and reuses context without duplicating snapshot
     '@/services/coach-llm-session': { createCoachLlmSession: async (_, options) => {
       loads += 1;
       if (failCoachLoad) throw new Error('Model initialization failed');
-      systemPrompt = options.initialMessages[0].content;
+      systemPrompt = options.initialMessages.length;
       assert.equal(options.generationConfig.echo, false);
       assert.equal(options.generationConfig.ignoreEos, false);
       assert.equal(options.resetOnTurn, false);
       const history = [...options.initialMessages];
       return {
         getHistory: () => history,
-        getKVCacheState: () => ({ remainingTokens }),
+        getKVCacheState: () => ({ remainingTokens, maxSeqLen: 8000, pos: 8000 - remainingTokens }),
         getPendingTokenCount: () => 0,
-        resetContext: async () => { resets += 1; history.splice(1); remainingTokens = 8000; },
+        replacePendingReply: (text) => { history.at(-1).content = text; },
+        resetContext: async () => { resets += 1; history.splice(0); remainingTokens = 8000; },
         stop() {}, dispose() { disposals += 1; },
         sendMessage: async (content, onToken) => {
           sent.push(content);
           history.push({ role: 'user', content });
+          if (content.includes('Give the final answer directly.')) replyText = 'Recovered answer';
           onToken?.(replyText);
           const reply = { role: 'assistant', content: replyText };
           history.push(reply);
@@ -1482,62 +1368,72 @@ test('coach disables native echo and reuses context without duplicating snapshot
   assert.equal(loads, 1, 'Opening chat loads the model before any question is sent');
   assert.equal(sent.length, 0, 'Startup must not generate a reply');
   assert.equal(runtime.getRamState().loaded, true, 'Startup resolves with model weights in RAM');
-  assert.match(systemPrompt, /\/no_think/);
+  assert.equal(systemPrompt, 0);
   const prior = [{ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: 'Answer.' }];
   const tokens = [];
-  await runtime.askCoach('What tasks still need me?', 'Tasks: submit form', () => {}, [], (text) => tokens.push(text));
-  assert.match(sent[0], /SNAPSHOT\nTasks: submit form/);
+  await runtime.askCoach('What tasks still need me?', () => {}, [], (text) => tokens.push(text));
+  assert.equal(sent[0], 'What tasks still need me?');
   assert.deepEqual(tokens, ['Answer.', 'Answer.']);
-  await runtime.askCoach('What is a haiku?', 'Tasks: secret salary', () => {}, prior);
+  await runtime.askCoach('What is a haiku?', () => {}, prior);
   assert.doesNotMatch(sent[1], /SNAPSHOT/);
   assert.doesNotMatch(sent[1], /secret salary/);
   for (let i = 0; i < 10; i += 1) {
-    await runtime.askCoach('Follow up', 'Tasks: submit form', () => {}, prior);
-    assert.equal(sent.at(-1), 'QUESTION\nFollow up');
+    await runtime.askCoach('Follow up', () => {}, prior);
+    assert.equal(sent.at(-1), 'Follow up');
   }
   assert.equal(loads, 1, 'A healthy context must not reload model weights every eight turns');
   const { ocrCoachQuestion } = require('../utils/ocr-blocks.ts');
   for (const excerpt of ['Invoice total 200', 'Flight booking PNR ABC123']) {
-    await runtime.askCoach(ocrCoachQuestion('Summarize this', excerpt), '', () => {}, prior);
+    await runtime.askCoach(ocrCoachQuestion('Summarize this', excerpt), () => {}, prior);
     assert.match(sent.at(-1), new RegExp(excerpt));
     assert.equal(loads, 1, 'Repeated OCR in the same chat reuses model weights');
     assert.equal(disposals, 0, 'Sending OCR must not release the chat model');
   }
   remainingTokens = 800;
-  await runtime.askCoach('Short follow up', 'Tasks: submit form', () => {}, prior);
+  await runtime.askCoach('Short follow up', () => {}, prior);
   assert.equal(loads, 1, 'Short follow-ups must not reserve half the entire context');
   remainingTokens = 8000;
-  await runtime.askCoach('What tasks still need me?', 'Tasks: pay bill', () => {}, prior);
-  assert.match(sent.at(-1), /SNAPSHOT\nTasks: pay bill/);
+  await runtime.askCoach('What tasks still need me?', () => {}, prior);
+  assert.equal(sent.at(-1), 'What tasks still need me?');
   remainingTokens = 500;
-  await runtime.askCoach('What tasks still need me?', 'Tasks: pay bill', () => {}, prior);
+  await runtime.askCoach('What tasks still need me?', () => {}, prior);
   assert.equal(loads, 1, 'Context reset must keep model weights resident');
   assert.equal(resets, 1);
-  assert.match(sent.at(-1), /SNAPSHOT\nTasks: pay bill\nCHAT\nUser: Earlier question/);
+  assert.match(sent.at(-2), /Summarize this conversation/);
+  assert.match(sent.at(-1), /Summary: Answer/);
+  assert.match(sent.at(-1), /User: Earlier question/);
+  replyText = 'USD $10\n```js\nconsole.log(10);\n```';
+  assert.equal(await runtime.askCoach('Show a price and code', () => {}, prior), replyText);
   replyText = '<|im_start|>assistant\nAnswer.';
-  await runtime.askCoach('A malformed answer', 'Tasks: pay bill', () => {}, prior);
+  await runtime.askCoach('A malformed answer', () => {}, prior);
   replyText = 'Answer.';
-  await runtime.askCoach('Try again', 'Tasks: pay bill', () => {}, prior);
-  assert.equal(resets, 2, 'Malformed history resets context without unloading');
-  await runtime.askCoach('New chat', 'Tasks: pay bill', () => {}, []);
-  assert.equal(resets, 3);
+  await runtime.askCoach('Try again', () => {}, prior);
+  assert.equal(resets, 1, 'Formatting cleanup preserves the conversation');
+  assert.equal(sent.at(-1), 'Try again');
+  await runtime.askCoach('New chat', () => {}, []);
+  assert.equal(resets, 2);
+  assert.equal(sent.at(-1), 'New chat');
   assert.equal(loads, 1);
   assert.equal(disposals, 0);
   await assert.rejects(runtime.inferUnmatched([{ id: 'sms', body: 'test' }], () => {}), /Leave the chat screen/);
   await runtime.endScan();
   assert.equal(disposals, 0, 'Background work must not evict an open chat');
   replyLanguage = 'ml';
-  await runtime.askCoach('സുഖമാണോ?', '', () => {}, []);
-  assert.equal(loads, 2, 'Changing the language preset applies new instructions even with shared files');
-  assert.match(systemPrompt, /Default to Malayalam replies/);
-  assert.match(systemPrompt, /unless the user requests another language/);
-  await runtime.askCoach('Continue', '', () => {}, prior);
+  await runtime.askCoach('സുഖമാണോ?', () => {}, []);
+  assert.equal(loads, 2, 'Changing model presets reloads the session');
+  assert.equal(systemPrompt, 0);
+  await runtime.askCoach('Continue', () => {}, prior);
   assert.equal(loads, 2, 'Malayalam turns reuse the loaded session too');
   assert.equal(disposals, 1);
+  replyText = '<think>unfinished';
+  const visible = [];
+  assert.equal(await runtime.askCoach('Try a direct reply', () => {}, prior, value => visible.push(value)), 'Recovered answer');
+  assert.deepEqual(visible, ['Recovered answer']);
+  assert.match(sent.at(-1), /Give the final answer directly/);
   await runtime.releaseCoachSession();
   assert.equal(disposals, 2, 'Leaving releases model weights');
   assert.equal(runtime.getRamState().loaded, false);
-  assert.equal(measurements.length, sent.length);
+  assert.equal(measurements.length, sent.length - 2, 'Hidden summary and empty attempt do not publish replies');
   failCoachLoad = true;
   await assert.rejects(runtime.acquireCoachSession(() => {}), /Model initialization failed/,
     'Startup failures must reach the screen rather than silently waiting for the first send');

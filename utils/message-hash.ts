@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto';
 
-import type { IncomingMessage } from '@/utils/bank-parsers';
+import type { IncomingMessage } from '@/types/incoming-message';
 
 async function digest(material: string) {
   return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, material);

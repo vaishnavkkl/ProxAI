@@ -42,7 +42,7 @@ export function Processing() {
   const freeBlocked = isProcessing || imageBusy;
   const title = isProcessing ? 'Scanning…' : 'App resources';
   const fallback = isProcessing
-      ? 'Reading messages on this phone…'
+      ? 'Checking calendar and screenshots…'
       : 'App heap is this process. Device RAM is the whole phone.';
   const slotLine = modelInRam && imageInRam
     ? 'Language model and image model both report RAM. Free memory now — two native models crash this app.'

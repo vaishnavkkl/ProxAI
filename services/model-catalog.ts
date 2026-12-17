@@ -1,4 +1,8 @@
 export type BuiltinModelId =
+  | 'smollm2_1_7b'
+  | 'qwen2_5_3b'
+  | 'qwen3_4b'
+  | 'qwen2_5_0_5b_bf16'
   | 'smollm2_135m_bf16'
   | 'smollm2_135m'
   | 'qwen2_5_0_5b'
@@ -63,7 +67,7 @@ export const CATALOG: CatalogModel[] = [
     compact: true,
     malayalam: true,
     defaultReplyLanguage: 'ml',
-    note: 'Malayalam-first chat preset using the official multilingual Qwen3 0.6B 8da4w export, not a Malayalam fine-tune. Shares downloaded files with Qwen3 0.6B. Small-model Malayalam accuracy varies; Qwen3 1.7B is a larger alternative.',
+    note: 'Malayalam chat preset using the official multilingual Qwen3 0.6B 8da4w export, not a Malayalam fine-tune. Shares downloaded files with Qwen3 0.6B. Small-model Malayalam accuracy varies; Qwen3 1.7B is a larger alternative.',
     sources: {
       model: `${HF}/react-native-executorch-qwen-3/${TAG}/0_6b/xnnpack/qwen_3_0_6b_xnnpack_8da4w.pte`,
       tokenizer: `${HF}/react-native-executorch-qwen-3/${TAG}/tokenizer.json`,
@@ -140,7 +144,7 @@ export const CATALOG: CatalogModel[] = [
     ramHint: 'Close to the 0.5B default; measure on your phone',
     license: 'Apache 2.0',
     compact: true,
-    note: 'Multilingual model with Malayalam support. Choose the Malayalam preset for Malayalam-first replies using the same downloaded files.',
+    note: 'Multilingual model with Malayalam support. Ask in Malayalam for Malayalam replies.',
     sources: {
       model: `${HF}/react-native-executorch-qwen-3/${TAG}/0_6b/xnnpack/qwen_3_0_6b_xnnpack_8da4w.pte`,
       tokenizer: `${HF}/react-native-executorch-qwen-3/${TAG}/tokenizer.json`,
@@ -170,7 +174,7 @@ export const CATALOG: CatalogModel[] = [
     modelBytes: 648917376,
     ramHint: 'Vision weights; text scan quality is experimental',
     license: 'LFM Open License 1.0',
-    note: 'Multimodal export. SMS Refresh still sends text only. Prefer a text model unless you are experimenting.',
+    note: 'Multimodal export. Screenshot scanning still sends text only. Prefer a text model unless you are experimenting.',
     warn: true,
     sources: {
       model: `${HF}/react-native-executorch-lfm-2.5/${TAG}/vl_450m/xnnpack/lfm_2_5_vl_450m_xnnpack_8da4w.pte`,
@@ -215,7 +219,7 @@ export const CATALOG: CatalogModel[] = [
     modelBytes: 1100000000,
     ramHint: 'High memory use; measure on your phone',
     license: 'Llama 3.2 Community License',
-    note: 'Meta Llama 3.2 1B SpinQuant. Review the license before downloading. Not the default for SMS JSON.',
+    note: 'Meta Llama 3.2 1B SpinQuant. Review the license before downloading.',
     warn: true,
     sources: {
       model: `${HF}/react-native-executorch-llama-3.2/${TAG}/1b/xnnpack/llama_3_2_1b_xnnpack_spinquant.pte`,
@@ -315,6 +319,62 @@ export const CATALOG: CatalogModel[] = [
     },
   },
   {
+    id: 'smollm2_1_7b',
+    label: 'SmolLM2 1.7B 8da8w',
+    sizeHint: '1.82 GB model + tokenizer',
+    modelBytes: 1816874880,
+    ramHint: 'Requires additional free RAM for conversation history',
+    warn: true,
+    note: 'Larger English chat model.',
+    sources: {
+      model: `${HF}/react-native-executorch-smolLm-2/${TAG}/1_7b/xnnpack/smollm2_1_7b_xnnpack_8da8w.pte`,
+      tokenizer: `${HF}/react-native-executorch-smolLm-2/${TAG}/tokenizer.json`,
+      tokenizerConfig: `${HF}/react-native-executorch-smolLm-2/${TAG}/tokenizer_config.json`,
+    },
+  },
+  {
+    id: 'qwen2_5_3b',
+    label: 'Qwen2.5 3B 8da4w',
+    sizeHint: '2.09 GB model + tokenizer',
+    modelBytes: 2091695744,
+    ramHint: 'Requires additional free RAM for conversation history',
+    warn: true,
+    note: 'Larger multilingual Qwen2.5 model.',
+    sources: {
+      model: `${HF}/react-native-executorch-qwen-2.5/${TAG}/3b/xnnpack/qwen_2_5_3b_xnnpack_8da4w.pte`,
+      tokenizer: `${HF}/react-native-executorch-qwen-2.5/${TAG}/tokenizer.json`,
+      tokenizerConfig: `${HF}/react-native-executorch-qwen-2.5/${TAG}/tokenizer_config.json`,
+    },
+  },
+  {
+    id: 'qwen3_4b',
+    label: 'Qwen3 4B 8da4w',
+    sizeHint: '2.68 GB model + tokenizer',
+    modelBytes: 2681646976,
+    ramHint: 'Requires additional free RAM for conversation history',
+    warn: true,
+    note: 'Multilingual model for devices with ample free memory.',
+    sources: {
+      model: `${HF}/react-native-executorch-qwen-3/${TAG}/4b/xnnpack/qwen_3_4b_xnnpack_8da4w.pte`,
+      tokenizer: `${HF}/react-native-executorch-qwen-3/${TAG}/tokenizer.json`,
+      tokenizerConfig: `${HF}/react-native-executorch-qwen-3/${TAG}/tokenizer_config.json`,
+    },
+  },
+  {
+    id: 'qwen2_5_0_5b_bf16',
+    label: 'Qwen2.5 0.5B bf16',
+    sizeHint: '989 MB model + tokenizer',
+    modelBytes: 989451488,
+    ramHint: 'Requires additional free RAM for conversation history',
+    warn: true,
+    note: 'Higher precision version of the default model.',
+    sources: {
+      model: `${HF}/react-native-executorch-qwen-2.5/${TAG}/0_5b/xnnpack/qwen_2_5_0_5b_xnnpack_bf16.pte`,
+      tokenizer: `${HF}/react-native-executorch-qwen-2.5/${TAG}/tokenizer.json`,
+      tokenizerConfig: `${HF}/react-native-executorch-qwen-2.5/${TAG}/tokenizer_config.json`,
+    },
+  },
+  {
     id: 'custom',
     label: 'Custom ExecuTorch URL',
     sizeHint: 'You choose',
@@ -357,7 +417,7 @@ export function chatCatalogForOcr(language: 'en' | 'ml') {
   if (language !== 'ml') {
     return CATALOG;
   }
-  return CATALOG.filter((item) => item.malayalam || item.id === 'custom');
+  return [...CATALOG].sort((a, b) => Number(!!b.malayalam) - Number(!!a.malayalam));
 }
 
 export function isModelId(value: string): value is ModelId {

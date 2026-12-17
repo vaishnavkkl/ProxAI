@@ -2,17 +2,12 @@ import { persistParsedBatch } from '@/services/database';
 import { getFinlifeNative } from '@/services/finlife-native';
 import { useEventStore } from '@/store/event-store';
 import { useSettingsStore } from '@/store/settings-store';
-import { useTransactionStore } from '@/store/transaction-store';
 import type { NativeCalendarRow } from '@/modules/finlife-native';
 import type { LedgerItem } from '@/types/ledger';
-import { withAccount } from '@/utils/bank-account';
-import { parseBankMessage, type IncomingMessage } from '@/utils/bank-parsers';
 import { isRelevantEvent } from '@/utils/relevant-events';
-import { spendAmount } from '@/utils/money-amount';
 
 export type GoogleImportResult = {
   events: number;
-  mail: number;
 };
 
 function asIso(value: string | Date | number | undefined): string {
@@ -49,37 +44,6 @@ function toEventItem(id: string, title: string, startAt: string, review: string)
     valid: true,
     important: 'normal',
   };
-}
-
-function toMailItem(id: string, title: string, notes: string, startAt: string): LedgerItem | null {
-  const body = `${title} ${notes}`.trim();
-  if (spendAmount(body) == null) {
-    return null;
-  }
-  const message: IncomingMessage = {
-    id,
-    sender: 'GMAIL',
-    body,
-    date: startAt.slice(0, 10),
-    receivedAt: Date.parse(startAt) || Date.now(),
-  };
-  const parsed = parseBankMessage(message);
-  if (!parsed) {
-    return null;
-  }
-  return withAccount(
-    {
-      ...parsed,
-      id: id.startsWith('gmail-') ? id : `gmail-${id}`,
-      sourceId: message.id,
-      note: 'gmail',
-      review: parsed.review || 'From Gmail / Google Calendar on this phone',
-      bankId: 'gmail',
-      bankLabel: 'Gmail',
-    },
-    'GMAIL',
-    body,
-  );
 }
 
 function calendarModule() {
@@ -157,19 +121,18 @@ async function eventsFromNative(
   start: Date,
   end: Date,
   account: string,
-): Promise<{ events: LedgerItem[]; mail: LedgerItem[] }> {
+): Promise<{ events: LedgerItem[] }> {
   const native = getFinlifeNative();
   if (!native?.getCalendarEvents) {
-    return { events: [], mail: [] };
+    return { events: [] };
   }
   let rows: NativeCalendarRow[] = [];
   try {
     rows = await native.getCalendarEvents(start.getTime(), end.getTime(), 250, account);
   } catch {
-    return { events: [], mail: [] };
+    return { events: [] };
   }
   const events: LedgerItem[] = [];
-  const mail: LedgerItem[] = [];
   for (const row of rows) {
     if (!row.id) {
       continue;
@@ -182,22 +145,18 @@ async function eventsFromNative(
     }
     const eventItem = { ...toEventItem(row.id, title, startAt, extra), location: row.location, calendarName: row.calendar };
     if (isRelevantEvent(eventItem)) events.push(eventItem);
-    const item = toMailItem(row.id, title, extra, startAt);
-    if (item) {
-      mail.push(item);
-    }
   }
-  return { events, mail };
+  return { events };
 }
 
 async function eventsFromExpo(
   start: Date,
   end: Date,
   account: string,
-): Promise<{ events: LedgerItem[]; mail: LedgerItem[] }> {
+): Promise<{ events: LedgerItem[] }> {
   const Calendar = calendarModule();
   if (!Calendar) {
-    return { events: [], mail: [] };
+    return { events: [] };
   }
   try {
     const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
@@ -211,7 +170,7 @@ async function eventsFromExpo(
       .map((item) => item.id)
       .filter(Boolean);
     if (ids.length === 0) {
-      return { events: [], mail: [] };
+      return { events: [] };
     }
     const rows: Awaited<ReturnType<typeof Calendar.getEventsAsync>> = [];
     for (const id of ids) {
@@ -223,32 +182,27 @@ async function eventsFromExpo(
       }
     }
     const events: LedgerItem[] = [];
-    const mail: LedgerItem[] = [];
     for (const event of rows) {
       const startAt = event.allDay ? asIso(event.startDate).slice(0, 10) : asIso(event.startDate);
       const title = event.title?.trim() || 'Calendar event';
       const notes = [event.notes, event.location].filter(Boolean).join(' ');
       const eventItem = { ...toEventItem(String(event.id), title, startAt, notes), location: event.location, calendarName: calendars.find((calendar) => calendar.id === event.calendarId)?.title };
       if (isRelevantEvent(eventItem)) events.push(eventItem);
-      const item = toMailItem(String(event.id), title, notes, startAt);
-      if (item) {
-        mail.push(item);
-      }
     }
-    return { events, mail };
+    return { events };
   } catch {
-    return { events: [], mail: [] };
+    return { events: [] };
   }
 }
 
 export async function importGoogleSources(): Promise<GoogleImportResult> {
   if (process.env.EXPO_OS === 'web') {
-    return { events: 0, mail: 0 };
+    return { events: 0 };
   }
 
   const allowed = await requestCalendarAccess();
   if (!allowed) {
-    return { events: 0, mail: 0 };
+    return { events: 0 };
   }
 
   const start = new Date();
@@ -262,22 +216,18 @@ export async function importGoogleSources(): Promise<GoogleImportResult> {
   }
 
   const knownEvents = new Set(useEventStore.getState().items.map((item) => item.id));
-  const knownTx = new Set(useTransactionStore.getState().items.map((item) => item.id));
   const freshEvents = collected.events.filter((item) => !knownEvents.has(item.id));
-  const freshMail = collected.mail.filter((item) => !knownTx.has(item.id));
-  const fresh = [...freshEvents, ...freshMail];
-  if (fresh.length === 0) {
-    return { events: 0, mail: 0 };
+  if (freshEvents.length === 0) {
+    return { events: 0 };
   }
 
   try {
-    await persistParsedBatch({ items: fresh, processed: [] });
+    await persistParsedBatch({ items: freshEvents, processed: [] });
   } catch {
     // Keep them in memory if SQLite rejects a row.
   }
   useEventStore.getState().addMany(freshEvents);
-  useTransactionStore.getState().addMany(freshMail);
-  return { events: freshEvents.length, mail: freshMail.length };
+  return { events: freshEvents.length };
 }
 
 export async function importDeviceCalendar(): Promise<number> {

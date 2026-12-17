@@ -17,7 +17,6 @@ import { useModelDownloadStore } from '@/store/model-download-store';
 import { stopAllModelDownloads } from '@/services/model-download';
 import { ScheduleEditor } from '@/components/schedule-editor';
 import { ScreenScaffold } from '@/components/screen-scaffold';
-import { ScanLookback } from '@/components/scan-lookback';
 import { SettingsRow } from '@/components/settings-row';
 import { SectionHero } from '@/components/section-hero';
 import { getDeviceSpecs, type DeviceSpecs } from '@/services/device-specs';
@@ -47,7 +46,6 @@ import {
 } from '@/services/text-to-image';
 import { TTI_MODEL_NAME, TTI_VARIANTS, getTtiVariant, type TtiVariantId } from '@/services/text-to-image-catalog';
 import { requestReminderPermission, syncPlanReminders, clearPlanReminders } from '@/services/reminders';
-import { describeSmsAccess, requestSmsPermission } from '@/services/sms-inbox';
 import { useSettingsStore } from '@/store/settings-store';
 import { useUiStore } from '@/store/ui-store';
 import { borderRadius, colors, spacing } from '@/styles';
@@ -71,12 +69,10 @@ export function Settings() {
   const customTokenizerUrl = useSettingsStore((s) => s.customTokenizerUrl);
   const customTokenizerConfigUrl = useSettingsStore((s) => s.customTokenizerConfigUrl);
   const windows = useSettingsStore((s) => s.windows);
-  const scanLookbackMonths = useSettingsStore((s) => s.scanLookbackMonths);
   const googleAccount = useSettingsStore((s) => s.googleAccount);
   const setGoogleAccount = useSettingsStore((s) => s.setGoogleAccount);
   const setPrivacyOn = useSettingsStore((s) => s.setPrivacyOn);
   const setRemindersOn = useSettingsStore((s) => s.setRemindersOn);
-  const setScanLookbackMonths = useSettingsStore((s) => s.setScanLookbackMonths);
   const setToast = useUiStore((s) => s.setToast);
   const modelInRam = useUiStore((s) => s.modelInRam);
   const imageInRam = useUiStore((s) => s.imageInRam);
@@ -89,7 +85,6 @@ export function Settings() {
   const [deviceLine, setDeviceLine] = useState('Reading device…');
   const [chipLine, setChipLine] = useState('—');
   const [ramLine, setRamLine] = useState('—');
-  const [smsLine, setSmsLine] = useState('Checking SMS access…');
   const [showModels, setShowModels] = useState(false);
   const [showImages, setShowImages] = useState(false);
   const [showSchedule, setShowSchedule] = useState(false);
@@ -149,12 +144,6 @@ export function Settings() {
 
     useUiStore.getState().setModelInRam(getModelRamState().loaded);
 
-    void describeSmsAccess().then((line) => {
-      if (active) {
-        setSmsLine(line);
-      }
-    });
-
     return () => {
       active = false;
     };
@@ -164,24 +153,15 @@ export function Settings() {
     if (useUiStore.getState().isProcessing || useModelDownloadStore.getState().kind) { setToast({ kind: 'info', message: 'Wait for the scan or download before clearing data.' }); return; }
     setDialog({
       title: 'Clear local database?',
-      message: 'For testing. Scanned messages can be read again on Refresh. Model files and Settings stay.',
+      message: 'This clears saved items, chat pins, scan history and data from earlier versions. Models and settings will stay.',
       actions: [
         { label: 'Cancel', tone: 'secondary', onPress: () => undefined },
         {
-          label: 'Messages & ledger',
-          tone: 'primary',
-          onPress: () => {
-            void resetLocalData(false).then(() => {
-              setToast({ kind: 'success', message: 'Ledger cleared. Refresh can scan again.' });
-            });
-          },
-        },
-        {
-          label: 'Also paycheck & bills',
+          label: 'Clear all saved data',
           tone: 'danger',
           onPress: () => {
-            void resetLocalData(true).then(() => {
-              setToast({ kind: 'success', message: 'Database cleared. Paycheck and bills reset.' });
+            void resetLocalData().then(() => {
+              setToast({ kind: 'success', message: 'Saved data cleared.' });
             });
           },
         },
@@ -298,7 +278,7 @@ export function Settings() {
         <SettingsRow icon="earth-outline" title="Event region" value="Kerala & India. Regional holidays are filtered; your personal bookings and appointments stay visible." />
         <SettingsRow
           icon="cloud-offline-outline" title="On this phone"
-          value="SMS, amounts, and inference stay on this device. Download in the engine sheet fetches model files once over HTTPS."
+          value="Chat runs on this device. Web search sends confirmed queries to Wikipedia and Google News or to Brave Search."
         />
 
         <SettingsRow
@@ -367,22 +347,6 @@ export function Settings() {
 
         <OcrLanguagePicker />
 
-        <ScanLookback
-          onChange={(months) => {
-            const wider = months > scanLookbackMonths;
-            setScanLookbackMonths(months);
-            void describeSmsAccess().then(setSmsLine);
-            setToast({
-              kind: 'info',
-              message: wider
-                ? 'Next Refresh will include older messages. Already scanned ones are skipped.'
-                : months === 1
-                  ? 'Next Refresh reads this month only.'
-                  : `Next Refresh reads the last ${months} months.`,
-            });
-          }}
-          value={scanLookbackMonths}
-        />
 
         <SettingsRow
           action="Edit"
@@ -623,23 +587,6 @@ export function Settings() {
         />
 
         <SettingsRow
-          action="Allow"
-          icon="chatbox-ellipses-outline" title="SMS access"
-          value={smsLine}
-          onPress={() => {
-            void requestSmsPermission().then((allowed) => {
-              void describeSmsAccess().then(setSmsLine);
-              setToast({
-                kind: allowed ? 'success' : 'error',
-                message: allowed
-                  ? 'READ_SMS allowed. Refresh uses the range you picked above.'
-                  : 'SMS permission denied',
-              });
-            });
-          }}
-        />
-
-        <SettingsRow
           action="Edit"
           icon="alarm-outline" title="LLM schedule"
           value={formatWindows(windows)}
@@ -661,8 +608,8 @@ export function Settings() {
           icon="shield-checkmark-outline" title="Privacy"
           value={
             privacyOn
-              ? 'On — SMS and amounts stay on this phone. Play Store may restrict READ_SMS.'
-              : 'Off — ProxAI still has no cloud backend. Nothing is uploaded.'
+              ? 'On — Chat history stays on this phone. Web searches require confirmation.'
+              : 'Off — Chat runs locally. Web searches require confirmation.'
           }
           accessory={
             <Switch
@@ -672,7 +619,7 @@ export function Settings() {
                 setToast({
                   kind: 'info',
                   message: value
-                    ? 'SMS is never sent to a server.'
+                    ? 'Web searches require confirmation.'
                     : 'Cloud sync is not shipped. Data still stays on this device.',
                 });
               }}
@@ -686,7 +633,7 @@ export function Settings() {
         <SettingsRow
           action="Clear"
           icon="trash-outline" title="Clear database"
-          value="Testing only. Wipes scanned messages and the ledger so Refresh can run again."
+          value="Clear saved items and scan history."
           onPress={confirmClearDatabase}
         />
 

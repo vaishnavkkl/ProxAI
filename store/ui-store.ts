@@ -38,8 +38,6 @@ type UiState = {
   imageBusy: boolean;
   selectedLedgerId: string | null;
   selectedScreenshotId: string | null;
-  financeCategory: string | null;
-  financeBankId: string | null;
   homeBrief: string;
   homeBriefHash: string;
   setProgress: (progress: number, label: string) => void;
@@ -54,8 +52,6 @@ type UiState = {
   setImageBusy: (imageBusy: boolean) => void;
   setSelectedLedgerId: (selectedLedgerId: string | null) => void;
   setSelectedScreenshotId: (selectedScreenshotId: string | null) => void;
-  setFinanceCategory: (financeCategory: string | null) => void;
-  setFinanceBankId: (financeBankId: string | null) => void;
   setHomeBrief: (homeBrief: string, homeBriefHash: string) => void;
   clearMemory: () => void;
 };
@@ -102,8 +98,6 @@ export const useUiStore = create<UiState>((set) => ({
   imageBusy: false,
   selectedLedgerId: null,
   selectedScreenshotId: null,
-  financeCategory: null,
-  financeBankId: null,
   homeBrief: '',
   homeBriefHash: '',
   setProgress: (llmProgress, llmLabel) => {
@@ -132,8 +126,6 @@ export const useUiStore = create<UiState>((set) => ({
   setImageBusy: (imageBusy) => set({ imageBusy }),
   setSelectedLedgerId: (selectedLedgerId) => set({ selectedLedgerId }),
   setSelectedScreenshotId: (selectedScreenshotId) => set({ selectedScreenshotId }),
-  setFinanceCategory: (financeCategory) => set({ financeCategory }),
-  setFinanceBankId: (financeBankId) => set({ financeBankId }),
   setHomeBrief: (homeBrief, homeBriefHash) => set({ homeBrief, homeBriefHash }),
   clearMemory: () => {
     lastMemoryAt = 0;

@@ -6,6 +6,8 @@ export type CoachLlmSession = LLMChatSession & {
   resetContext(): Promise<void>;
   /** Last reply tokens that will join KV when the next user turn is prefetched. */
   getPendingTokenCount(): number;
+  replacePendingReply(text: string): void;
+  hitTokenLimit(): boolean;
 };
 
 function resetRunner(runner: llm.LLMRunner, position = 0) {
@@ -59,24 +61,30 @@ export async function createCoachLlmSession(
 
   const scope = createResourceScope();
   try {
-    const rawConfig = await blob.fs.readFile(model.tokenizerConfigPath, 'utf8');
+    // Load weights while reading the tokenizer template. Wait for both before
+    // disposing the scope so a late runner cannot escape a failed load.
+    const [weights, config] = await Promise.allSettled([
+      wrapAsync(nativeLlm.createLLMRunner)(model.modelPath, model.tokenizerPath, model.modalities),
+      blob.fs.readFile(model.tokenizerConfigPath, 'utf8'),
+    ]);
+    if (weights.status === 'rejected') throw weights.reason;
+    const runner = scope.track(weights.value);
+    if (config.status === 'rejected') throw config.reason;
+    const rawConfig = config.value;
     const { chatTemplate, eosToken } = nativeLlm.parseTokenizerConfig(JSON.parse(rawConfig));
     const preprocessor = scope.track(nativeLlm.createChatPreprocessor({
       chatTemplate,
       modalities: model.modalities,
       preprocessorConfig: model.preprocessorConfig,
     }));
-    const runner = scope.track(await wrapAsync(nativeLlm.createLLMRunner)(
-      model.modelPath, model.tokenizerPath, model.modalities,
-    ));
     const prefill = wrapAsync(runner.prefill);
     const reset = wrapAsync(resetRunner);
     const generate = wrapAsync(generateReply);
     const initialMessages = [...(options.initialMessages ?? [])];
     const history: llm.ChatMessage[] = [...initialMessages];
-    // Initial system context is prefetched with the first user prompt.
     let committed = 0;
     let pendingTokenCount = 0;
+    let limited = false;
     let busy = false;
     let disposed = false;
     let stopVersion = 0;
@@ -106,6 +114,14 @@ export async function createCoachLlmSession(
       getHistory: () => [...history],
       getKVCacheState: () => runner.getKVCacheState(),
       getPendingTokenCount: () => pendingTokenCount,
+      hitTokenLimit: () => limited,
+      replacePendingReply(text) {
+        assertIdle();
+        const last = history.length - 1;
+        if (last >= committed && history[last]?.role === 'assistant') {
+          history[last] = { role: 'assistant', content: text };
+        }
+      },
       resetContext: async () => {
         assertIdle();
         busy = true;
@@ -161,16 +177,22 @@ export async function createCoachLlmSession(
             onToken?.(token);
           };
           const prompt = preprocessor.process(history, 0, { addGenPrompt: true });
+          // Reserve space for the generation header and template terminators.
+          const room = capacity > 0 ? capacity - endOfUser - 32 : 1024;
+          if (room <= 0) throw new Error('This message fills the context window. Try a shorter prompt.');
+          const limit = Math.min(config?.maxNewTokens ?? 1024, room);
           const prefillDurationMs = Date.now() - startedPrefill;
           const result = await generate(runner, prompt, {
             temperature: 0,
             ...options.generationConfig,
             ...config,
+            maxNewTokens: limit,
             // Prompt echo must never enter the conversation history.
             echo: false,
             ignoreEos: false,
           }, endOfUser, eosToken, options.stopRegex, forwardToken);
           history.push({ role: 'assistant', content: result.response });
+          limited = result.stats.numGeneratedTokens >= limit - 1;
           pendingTokenCount = result.stats.numGeneratedTokens + 16;
           publishContext();
           return {

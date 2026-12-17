@@ -56,9 +56,9 @@ export function AppTabs() {
           }}
         />
         <Tabs.Screen
-          name="finance"
+          name="events"
           options={{
-            title: 'Organizer',
+            title: 'Events',
             tabBarIcon: ({ color, focused }) => (
               <Ionicons
                 color={color}
@@ -103,8 +103,6 @@ export function AppTabs() {
             ),
           }}
         />
-        <Tabs.Screen name="events" options={{ href: null }} />
-        <Tabs.Screen name="subscriptions" options={{ href: null }} />
       </Tabs>
     </>
   );

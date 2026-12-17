@@ -1,5 +1,4 @@
 import type { ParsedItem } from '@/types/llm-output';
-import { withAccount } from '@/utils/bank-account';
 
 export type LedgerItem = ParsedItem & {
   id: string;
@@ -24,7 +23,7 @@ export function toLedgerItem(item: ParsedItem, unique = ''): LedgerItem {
     item.amount == null ? 'na' : String(item.amount),
     idToken(source || note || 'row'),
   ].join('|');
-  return withAccount({ ...item, note, id });
+  return { ...item, note, id };
 }
 
 export function uniqueLedgerItems(items: LedgerItem[]): LedgerItem[] {

@@ -26,7 +26,7 @@ export function RefreshButton({ onPress, busy = false }: RefreshButtonProps) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="Refresh. Scan SMS and Google Calendar or Gmail on this phone"
+      accessibilityLabel="Refresh. Check calendar and screenshots"
       accessibilityState={{ busy, disabled: busy }}
       disabled={busy}
       onPress={handlePress}
@@ -39,7 +39,7 @@ export function RefreshButton({ onPress, busy = false }: RefreshButtonProps) {
           {busy ? 'Scanning…' : 'Refresh'}
         </AppText>
         <AppText style={styles.hint} variant="caption">
-          Scan SMS and Google Calendar / Gmail already on this phone
+          Check calendar and screenshots
         </AppText>
       </View>
     </Pressable>

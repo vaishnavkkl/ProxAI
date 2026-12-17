@@ -2,7 +2,6 @@ import * as SQLite from 'expo-sqlite';
 
 import type { LedgerItem } from '@/types/ledger';
 import { isLifeItem } from '@/types/ledger';
-import { withAccount } from '@/utils/bank-account';
 import type { CoachPin } from '@/utils/coach-pin';
 
 export type LedgerRow = {
@@ -12,8 +11,6 @@ export type LedgerRow = {
   category: string;
   date: string;
   note: string;
-  bank_id?: string | null;
-  bank_label?: string | null;
 };
 
 export type ProcessedRow = {
@@ -22,17 +19,6 @@ export type ProcessedRow = {
   received_at: number;
   read_at: number;
   sender: string;
-};
-
-export type FixedExpenseKind = 'monthly' | 'emi';
-
-export type FixedExpenseRow = {
-  id: string;
-  label: string;
-  amount: number;
-  kind: FixedExpenseKind;
-  monthsTotal: number | null;
-  monthsPaid: number | null;
 };
 
 const DB_NAME = 'proxai.db';
@@ -80,18 +66,6 @@ async function openDb() {
       id TEXT PRIMARY KEY NOT NULL,
       payload TEXT NOT NULL
     );
-
-    CREATE TABLE IF NOT EXISTS transactions (
-      id TEXT PRIMARY KEY NOT NULL,
-      title TEXT NOT NULL,
-      amount REAL,
-      category TEXT NOT NULL,
-      date TEXT NOT NULL,
-      note TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date);
-    CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category);
 
     CREATE TABLE IF NOT EXISTS events (
       id TEXT PRIMARY KEY NOT NULL,
@@ -148,55 +122,12 @@ async function openDb() {
       payload TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS monthly_salary (
-      id TEXT PRIMARY KEY NOT NULL,
-      amount REAL NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS fixed_expenses (
-      id TEXT PRIMARY KEY NOT NULL,
-      label TEXT NOT NULL,
-      amount REAL NOT NULL,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_fixed_expenses_label ON fixed_expenses(label);
   `);
-  await migrateFixedExpenses(db);
-  await migrateTransactionBank(db);
   return db;
 }
 
-async function migrateFixedExpenses(db: SQLite.SQLiteDatabase) {
-  const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(fixed_expenses)');
-  const names = new Set(columns.map((column) => column.name));
-
-  if (!names.has('kind')) {
-    await db.execAsync(`ALTER TABLE fixed_expenses ADD COLUMN kind TEXT NOT NULL DEFAULT 'monthly'`);
-  }
-  if (!names.has('months_total')) {
-    await db.execAsync('ALTER TABLE fixed_expenses ADD COLUMN months_total INTEGER');
-  }
-  if (!names.has('months_paid')) {
-    await db.execAsync('ALTER TABLE fixed_expenses ADD COLUMN months_paid INTEGER');
-  }
-}
-
-async function migrateTransactionBank(db: SQLite.SQLiteDatabase) {
-  const columns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(transactions)');
-  const names = new Set(columns.map((column) => column.name));
-  if (!names.has('bank_id')) {
-    await db.execAsync('ALTER TABLE transactions ADD COLUMN bank_id TEXT');
-  }
-  if (!names.has('bank_label')) {
-    await db.execAsync('ALTER TABLE transactions ADD COLUMN bank_label TEXT');
-  }
-  await db.execAsync('CREATE INDEX IF NOT EXISTS idx_transactions_bank ON transactions(bank_id)');
-}
-
 function asLedger(row: LedgerRow, type: LedgerItem['type']): LedgerItem {
-  return withAccount({
+  return {
     id: row.id,
     type,
     amount: row.amount,
@@ -204,17 +135,7 @@ function asLedger(row: LedgerRow, type: LedgerItem['type']): LedgerItem {
     date: row.date,
     category: row.category,
     note: row.note,
-    bankId: row.bank_id ?? undefined,
-    bankLabel: row.bank_label ?? undefined,
-  });
-}
-
-export async function loadTransactions(): Promise<LedgerItem[]> {
-  const db = await getDb();
-  const rows = await db.getAllAsync<LedgerRow>(
-    'SELECT id, title, amount, category, date, note, bank_id, bank_label FROM transactions ORDER BY date DESC LIMIT 200',
-  );
-  return restoreDetails(rows.map((row) => asLedger(row, 'transaction')));
+  };
 }
 
 export async function loadEvents(): Promise<LedgerItem[]> {
@@ -244,22 +165,6 @@ export async function clearProcessedHashes() {
   await db.runAsync('DELETE FROM processed_messages');
 }
 
-export async function clearSmsDerivedLedger() {
-  const db = await getDb();
-  await db.execAsync(`
-    DELETE FROM transactions;
-    DELETE FROM events WHERE note != 'calendar' AND id NOT LIKE 'cal-%';
-    DELETE FROM subscriptions WHERE note != 'app' AND id NOT LIKE 'app-%';
-    DELETE FROM processed_messages;
-    DELETE FROM scan_meta WHERE key IN (
-      'last_received_at',
-      'last_scan_at',
-      'history_since',
-      'applied_lookback_months'
-    );
-  `);
-}
-
 export async function getScanMeta(key: string): Promise<string | null> {
   const db = await getDb();
   const row = await db.getFirstAsync<{ value: string }>('SELECT value FROM scan_meta WHERE key = ?', [
@@ -273,55 +178,16 @@ export async function setScanMeta(key: string, value: string) {
   await db.runAsync('INSERT OR REPLACE INTO scan_meta (key, value) VALUES (?, ?)', [key, value]);
 }
 
-export async function getLastReceivedAt(): Promise<number> {
-  return Number((await getScanMeta('last_received_at')) ?? 0) || 0;
-}
-
-export async function getLastScanAt(): Promise<number> {
-  return Number((await getScanMeta('last_scan_at')) ?? 0) || 0;
-}
-
-export async function getHistorySince(): Promise<number> {
-  return Number((await getScanMeta('history_since')) ?? 0) || 0;
-}
-
-export async function setHistorySince(value: number) {
-  if (value <= 0) {
-    const db = await getDb();
-    await db.runAsync('DELETE FROM scan_meta WHERE key = ?', ['history_since']);
-    return;
-  }
-  await setScanMeta('history_since', String(value));
-}
-
-export async function advanceHistoryCursor(input: {
-  receivedAts: number[];
-  fetched: number;
-  limit: number;
-  backfill: boolean;
-}) {
-  const now = Date.now();
-  await setScanMeta('last_scan_at', String(now));
-  if (!input.backfill) {
-    return;
-  }
-  if (input.fetched <= 0 || input.fetched < input.limit) {
-    await setHistorySince(0);
-    return;
-  }
-  await setHistorySince(Math.max(0, ...input.receivedAts));
-}
-
 export async function persistParsedBatch(input: {
   items: LedgerItem[];
   processed: { hash: string; sourceId: string; receivedAt: number; sender: string }[];
 }) {
   const db = await getDb();
   const now = Date.now();
-  let maxReceived = await getLastReceivedAt();
 
   await db.withTransactionAsync(async () => {
     for (const item of input.items) {
+      if (item.type === 'transaction') continue;
       await db.runAsync('INSERT OR REPLACE INTO ledger_details (id, payload) VALUES (?, ?)', [item.id, JSON.stringify(item)]);
       if (isLifeItem(item)) {
         await db.runAsync(`INSERT INTO life_items (id, payload) VALUES (?, ?)
@@ -335,23 +201,7 @@ export async function persistParsedBatch(input: {
       const note = sqlValue(item.note ?? '');
       const id = sqlValue(item.id);
       const category = sqlValue(item.category);
-      if (item.type === 'transaction') {
-        await db.runAsync(
-          `INSERT OR IGNORE INTO transactions (id, title, amount, category, date, note, bank_id, bank_label, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            id,
-            sqlValue(title),
-            amount,
-            category,
-            date,
-            note,
-            sqlValue(item.bankId),
-            sqlValue(item.bankLabel),
-            now,
-          ],
-        );
-      } else if (item.type === 'event') {
+      if (item.type === 'event') {
         await db.runAsync(
           `INSERT OR IGNORE INTO events (id, title, amount, category, date, note, starts_at, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -378,15 +228,8 @@ export async function persistParsedBatch(input: {
           sqlValue(message.sender),
         ],
       );
-      if (message.receivedAt > maxReceived) {
-        maxReceived = message.receivedAt;
-      }
     }
 
-    await db.runAsync('INSERT OR REPLACE INTO scan_meta (key, value) VALUES (?, ?)', [
-      'last_received_at',
-      String(maxReceived),
-    ]);
     await db.runAsync('INSERT OR REPLACE INTO scan_meta (key, value) VALUES (?, ?)', [
       'last_scan_at',
       String(now),
@@ -394,88 +237,18 @@ export async function persistParsedBatch(input: {
   });
 }
 
-export async function loadSalary(): Promise<number> {
-  const db = await getDb();
-  const row = await db.getFirstAsync<{ amount: number }>('SELECT amount FROM monthly_salary WHERE id = ?', [
-    'current',
-  ]);
-  return row?.amount ?? 0;
-}
-
-export async function saveSalary(amount: number) {
-  const db = await getDb();
-  await db.runAsync('INSERT OR REPLACE INTO monthly_salary (id, amount, updated_at) VALUES (?, ?, ?)', [
-    'current',
-    amount,
-    Date.now(),
-  ]);
-}
-
-type FixedExpenseSqlRow = {
-  id: string;
-  label: string;
-  amount: number;
-  kind: string | null;
-  months_total: number | null;
-  months_paid: number | null;
-};
-
-export async function loadFixedExpenses(): Promise<FixedExpenseRow[]> {
-  const db = await getDb();
-  const rows = await db.getAllAsync<FixedExpenseSqlRow>(
-    'SELECT id, label, amount, kind, months_total, months_paid FROM fixed_expenses ORDER BY label COLLATE NOCASE',
-  );
-  return rows.map((row) => ({
-    id: row.id,
-    label: row.label,
-    amount: row.amount,
-    kind: row.kind === 'emi' ? 'emi' : 'monthly',
-    monthsTotal: row.months_total,
-    monthsPaid: row.months_paid,
-  }));
-}
-
-export async function upsertFixedExpense(row: FixedExpenseRow) {
-  const db = await getDb();
-  const now = Date.now();
-  await db.runAsync(
-    `INSERT INTO fixed_expenses (id, label, amount, kind, months_total, months_paid, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       label = excluded.label,
-       amount = excluded.amount,
-       kind = excluded.kind,
-       months_total = excluded.months_total,
-       months_paid = excluded.months_paid,
-       updated_at = excluded.updated_at`,
-    [row.id, row.label, row.amount, row.kind, row.monthsTotal, row.monthsPaid, now, now],
-  );
-}
-
-export async function deleteFixedExpense(id: string) {
-  const db = await getDb();
-  await db.runAsync('DELETE FROM fixed_expenses WHERE id = ?', [id]);
-}
-
-export async function deleteTransactionsByIds(ids: string[]) {
-  if (ids.length === 0) {
-    return;
-  }
-  const db = await getDb();
-  await db.withTransactionAsync(async () => {
-    for (const id of ids) {
-      await db.runAsync('DELETE FROM transactions WHERE id = ?', [id]);
-    }
-  });
-}
-
 export async function clearLedgerTables() {
   const db = await getDb();
+  // Only an explicit reset clears data retained from earlier versions.
+  for (const table of ['transactions', 'monthly_salary', 'fixed_expenses']) {
+    if (await db.getFirstAsync("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [table])) {
+      await db.execAsync('DELETE FROM ' + table);
+    }
+  }
   await db.execAsync(`
     DELETE FROM life_items;
     DELETE FROM ledger_details;
     DELETE FROM item_states;
-    DELETE FROM transactions;
     DELETE FROM events;
     DELETE FROM subscriptions;
     DELETE FROM processed_messages;
@@ -565,12 +338,4 @@ export async function saveCoachPin(pin: CoachPin) {
 export async function deleteCoachPin(id: string) {
   const db = await getDb();
   await db.runAsync('DELETE FROM coach_pins WHERE id = ?', [id]);
-}
-
-export async function clearBudgetTables() {
-  const db = await getDb();
-  await db.execAsync(`
-    DELETE FROM monthly_salary;
-    DELETE FROM fixed_expenses;
-  `);
 }

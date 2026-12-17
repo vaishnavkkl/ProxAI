@@ -98,8 +98,33 @@ test('two chat turns reuse weights and commit each assistant once with the next 
   assert.deepEqual(calls.disposed, []);
   session.dispose();
   session.dispose();
-  assert.deepEqual(calls.disposed, ['runner', 'preprocessor']);
+  assert.deepEqual(calls.disposed, ['preprocessor', 'runner']);
   await assert.rejects(session.sendMessage('DISPOSED'), /disposed/);
+});
+
+test('long replies respect the remaining native window and signal a capped answer', async () => {
+  const { create, calls } = fixture();
+  const session = await create(model);
+  await session.sendMessage('long answer', undefined, { maxNewTokens: 1024 });
+  assert.equal(calls.configs[0].maxNewTokens, 1024);
+  assert.equal(session.hitTokenLimit(), false);
+  await session.resetContext();
+  await session.sendMessage('x'.repeat(4096 - 32 - 12 - '<user></user>'.length));
+  assert.equal(calls.configs[1].maxNewTokens, 12);
+  assert.equal(session.hitTokenLimit(), true);
+  session.dispose();
+});
+
+test('cleaned replies replace only the pending assistant turn without clearing earlier context', async () => {
+  const { create, calls } = fixture();
+  const session = await create(model);
+  await session.sendMessage('FIRST');
+  session.replacePendingReply('Clean answer');
+  await session.sendMessage('SECOND');
+  assert.equal(calls.prefills[1], '<assistant>Clean answer</assistant><user>SECOND</user>');
+  assert.equal(session.getHistory()[0].content, 'FIRST');
+  assert.ok(!calls.resets.includes(0));
+  session.dispose();
 });
 
 test('new conversation resets only context and retains weights and system instructions', async () => {
@@ -153,7 +178,7 @@ test('Stop during prefill prevents decoding and a later turn can still run', asy
 test('load failure releases resources and multimodal preprocessing options remain intact', async () => {
   const failure = fixture({ loadFails: true });
   await assert.rejects(failure.create(model), /load failed/);
-  assert.deepEqual(failure.calls.disposed, ['preprocessor']);
+  assert.deepEqual(failure.calls.disposed, []);
   const { create, calls } = fixture();
   const mediaConfig = { image: { targetShape: [3, 224, 224] } };
   const session = await create({ ...model, modalities: ['image'], preprocessorConfig: mediaConfig });

@@ -1,5 +1,5 @@
 import type { ParsedItem } from '@/types/llm-output';
-import type { IncomingMessage } from '@/utils/bank-parsers';
+import type { IncomingMessage } from '@/types/incoming-message';
 
 export type LlmAvailability = {
   status: 'unavailable' | 'available';
@@ -7,19 +7,11 @@ export type LlmAvailability = {
 };
 
 export type BatchResult = {
-  transactions: number;
   events: number;
-  subscriptions: number;
-  life?: number;
   errors: number;
-  skipped: number;
-  read?: number;
-  calendar?: number;
-  mail?: number;
   screenshots?: number;
   screenshotItems?: number;
   skipReason?: string;
-  moreHistory?: boolean;
 };
 
 export type ProgressFn = (progress: number, label: string) => void;
@@ -33,18 +25,18 @@ export type LlmRamState = {
   loaded: boolean;
 };
 
+export type ReplyOptions = { retry?: boolean; onLimit?: () => void };
 export type LlmRuntime = {
   beginScan?: () => void;
   endScan?: () => Promise<void>;
   getAvailability: () => Promise<LlmAvailability>;
   inferUnmatched: (messages: IncomingMessage[], onProgress: ProgressFn) => Promise<ParsedItem[]>;
-  verifyMoneyMoves: (messages: IncomingMessage[], onProgress: ProgressFn) => Promise<boolean[]>;
   askCoach: (
     question: string,
-    snapshot: string,
     onProgress: ProgressFn,
     history?: CoachTurn[],
     onToken?: (text: string) => void,
+    options?: ReplyOptions,
   ) => Promise<string>;
   acquireCoachSession: (onProgress: ProgressFn) => Promise<void>;
   releaseCoachSession: () => Promise<void>;
@@ -66,7 +58,6 @@ export function emptyRuntime(): LlmRuntime {
   return {
     getAvailability: async () => UNAVAILABLE_WEB,
     inferUnmatched: async () => [],
-    verifyMoneyMoves: async (messages) => messages.map(() => true),
     askCoach: async () => '',
     acquireCoachSession: async () => undefined,
     releaseCoachSession: async () => undefined,

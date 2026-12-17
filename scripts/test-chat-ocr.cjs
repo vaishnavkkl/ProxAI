@@ -15,6 +15,7 @@ function fixture(overrides = {}) {
     ...overrides.native,
   };
   const modules = {
+    '@/services/ocr-deadline': { runOcrTask: (work) => work() },
     'expo-image': { Image: { clearMemoryCache: async () => { calls.push('trim'); } } },
     '@/services/finlife-native': { getFinlifeNative: () => native },
     '@/services/image-ocr': { pickImageUri: overrides.pick ?? (async () => { calls.push('pick'); return 'file://photo.jpg'; }) },

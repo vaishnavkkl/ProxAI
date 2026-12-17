@@ -2,7 +2,7 @@ import type { NativeScreenshot } from '@/modules/finlife-native';
 import { toLedgerItem } from '@/types/ledger';
 import { parseInbox } from '@/utils/parse-inbox';
 import { localDay } from '@/utils/message-date';
-import type { IncomingMessage } from '@/utils/bank-parsers';
+import type { IncomingMessage } from '@/types/incoming-message';
 import type { ParsedItem } from '@/types/llm-output';
 import type { LedgerItem } from '@/types/ledger';
 

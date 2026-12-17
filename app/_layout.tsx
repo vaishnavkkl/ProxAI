@@ -142,15 +142,6 @@ export default function RootLayout() {
           }}
         />
         <Stack.Screen
-          name="finance"
-          options={{
-            presentation: 'card',
-            animation: 'slide_from_right',
-            headerShown: false,
-            gestureEnabled: true,
-          }}
-        />
-        <Stack.Screen
           name="screenshots"
           options={{
             presentation: 'card',

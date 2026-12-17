@@ -14,6 +14,7 @@ const deferred = () => {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 };
+
 function load(download, cleanup) {
   const output = {};
   const modules = {
@@ -24,6 +25,25 @@ function load(download, cleanup) {
   vm.runInNewContext(code, { exports: output, require: (name) => modules[name], AbortController });
   return output;
 }
+
+test('text and image models each use one native download with all their files', async () => {
+  for (const text of [true, false]) {
+    const base = 'https://huggingface.co/software-mansion/test/resolve/v0.10.0/';
+    const source = { modelPath: base + 'model.pte', tokenizerPath: base + 'tokenizer.json' };
+    if (text) source.tokenizerConfigPath = base + 'tokenizer_config.json';
+    const calls = [];
+    const api = load(async (files, options) => {
+      calls.push(files);
+      options.onProgress(0.5);
+      return { ...files, modelPath: '/cache/model.pte' };
+    }, async () => 0);
+    const progress = [];
+    const result = await api.downloadModelResources(source, { onProgress: p => progress.push(p) });
+    assert.deepEqual(calls, [source]);
+    assert.deepEqual(progress, [0.5]);
+    assert.equal(result.modelPath, '/cache/model.pte');
+  }
+});
 
 test('file failure aborts sibling downloads and waits for Android removal before returning', async () => {
   const removed = deferred();

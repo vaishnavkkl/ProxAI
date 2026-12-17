@@ -13,7 +13,6 @@ import { useCoachStore } from '@/store/coach-store';
 import { useEventStore } from '@/store/event-store';
 import { useLifeStore } from '@/store/life-store';
 import { useSubscriptionStore } from '@/store/subscription-store';
-import { useTransactionStore } from '@/store/transaction-store';
 import { useUiStore } from '@/store/ui-store';
 import { borderRadius, colors, spacing } from '@/styles';
 import { formatInr } from '@/utils/format-inr';
@@ -29,11 +28,10 @@ type ScreenshotDetailSheetProps = {
 export function ScreenshotDetailSheet({ scan, onClose }: ScreenshotDetailSheetProps) {
   const [asking, setAsking] = useState(false);
   const life = useLifeStore((s) => s.items);
-  const transactions = useTransactionStore((s) => s.financeItems);
   const events = useEventStore((s) => s.items);
   const renewals = useSubscriptionStore((s) => s.items);
   const extracted = scan
-    ? [...life, ...transactions, ...events, ...renewals].filter((item) => scan.itemIds.includes(item.id))
+    ? [...life, ...events, ...renewals].filter((item) => scan.itemIds.includes(item.id))
     : [];
   const captured = scan
     ? new Date(scan.capturedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })

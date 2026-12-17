@@ -1,6 +1,5 @@
 import type { ItemState } from '@/services/database';
 import type { LedgerItem } from '@/types/ledger';
-import { formatInr } from '@/utils/format-inr';
 import { deduplicateInformation, informationTitle, isUsefulInformation } from '@/utils/information';
 import { localDay, parseLocalDate, upcomingDayLimit } from '@/utils/message-date';
 
@@ -14,7 +13,6 @@ export const MODULES = [
   { type: 'subscription', label: 'Renewals', icon: 'repeat-outline' },
   { type: 'document', label: 'Expiry', icon: 'document-text-outline' },
   { type: 'purchase', label: 'Purchases', icon: 'bag-outline' },
-  { type: 'transaction', label: 'Finance', icon: 'wallet-outline' },
 ] as const;
 
 export function effectiveItem(item: LedgerItem, states: Record<string, ItemState>): LedgerItem {
@@ -53,7 +51,7 @@ export function agendaGroups(items: LedgerItem[], states: Record<string, ItemSta
 }
 
 export function dailyDigest(items: LedgerItem[]): string {
-  if (!items.length) return 'No dated items for today. Scan messages or add something to get started.';
+  if (!items.length) return 'No dated items for today. Refresh your calendar or add something to get started.';
   return MODULES.map((module) => {
     const count = items.filter((item) => item.type === module.type).length;
     const labels: Record<string, [string, string]> = {
@@ -88,12 +86,12 @@ function briefSentence(items: string[]) {
 
 function joinBrief(parts: string[]) {
   if (!parts.length) {
-    return 'Your week looks calm — nothing needs you right now. Add a plan or refresh messages whenever you like.';
+    return 'Your week looks calm — nothing needs you right now. Add a plan or refresh your calendar whenever you like.';
   }
   return [briefSentence(parts.slice(0, 2)), briefSentence(parts.slice(2, 5))].filter(Boolean).join(' ');
 }
 
-export function dayBrief(groups: Record<string, LedgerItem[] | undefined>, money?: { spend?: number }) {
+export function dayBrief(groups: Record<string, LedgerItem[] | undefined>) {
   const today = groupItems(groups, 'Today').filter((item) => item.type !== 'transaction');
   const week = [...groupItems(groups, 'Tomorrow'), ...groupItems(groups, 'Next 7 days')].filter((item) => item.type !== 'transaction');
   const upcoming = [...today, ...week];
@@ -122,8 +120,6 @@ export function dayBrief(groups: Record<string, LedgerItem[] | undefined>, money
 
   if (dueBills) {
     parts.push(dueBills === 1 ? 'a bill is waiting when you have a moment' : `${dueBills} bills are waiting when you have a moment`);
-  } else if (money?.spend && money.spend > 0) {
-    parts.push(`this month you have spent ${formatInr(money.spend)} so far`);
   }
 
   if (review === 1) {

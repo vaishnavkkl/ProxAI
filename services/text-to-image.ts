@@ -11,7 +11,6 @@ import {
     cacheFileNameFromUrl,
     DEFAULT_TTI_VARIANT,
     getTtiVariant,
-    isCachedTti,
     ttiCacheNames,
     ttiSourcesFor,
     ttiVariantSupported,
@@ -139,7 +138,8 @@ export function isTextToImageLoaded() {
 
 export function hasCachedTextToImage(id: TtiVariantId = DEFAULT_TTI_VARIANT) {
   try {
-    return isCachedTti(ttiSourcesFor(id), listCachedFileMap());
+    const sources = ttiSourcesFor(id);
+    return Boolean(findCachedFile(sources.modelPath) && findCachedFile(sources.tokenizerPath));
   } catch {
     return false;
   }
@@ -203,7 +203,7 @@ async function downloadUnlocked(id: TtiVariantId, onProgress: ProgressFn) {
   const variant = getTtiVariant(id);
   const sources = ttiSourcesFor(id);
   const name = `${variant.modelName} ${variant.label}`;
-  if (isCachedTti(sources, listCachedFileMap())) {
+  if (hasCachedTextToImage(id)) {
     onProgress(1, `${name} is already on this phone`);
     return;
   }
@@ -365,7 +365,7 @@ export async function generateTextToImage(
 
   if (downloadAbort || generating) throw new Error('An image operation is already running.');
   cancelled = false;
-  if (!hasCachedTextToImage(id)) await downloadUnlocked(id, onProgress);
+  if ((!moduleInstance || loadedVariant !== id) && !hasCachedTextToImage(id)) await downloadUnlocked(id, onProgress);
   throwIfStopped();
   return runModelTask(async () => {
     if (generating) {

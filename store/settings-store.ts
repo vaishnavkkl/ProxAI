@@ -1,10 +1,9 @@
 import { create } from 'zustand';
 
-import { persistSetting, type AppSettings, type ScanLookbackMonths } from '@/services/settings-persist';
+import { persistSetting, type AppSettings } from '@/services/settings-persist';
 import { DEFAULT_MODEL_ID, type ModelId } from '@/services/model-catalog';
 import { DEFAULT_WINDOWS, type ScheduleWindow } from '@/services/llm-schedule';
 import { DEFAULT_TTI_VARIANT, type TtiVariantId } from '@/services/text-to-image-catalog';
-import { markLookbackExpanded } from '@/services/scan-window';
 import type { OcrLanguage } from '@/services/screenshot-ocr';
 
 type SettingsState = AppSettings & {
@@ -18,7 +17,6 @@ type SettingsState = AppSettings & {
     customTokenizerConfigUrl: string;
   }) => void;
   setWindows: (windows: ScheduleWindow[]) => void;
-  setScanLookbackMonths: (months: ScanLookbackMonths) => void;
   setGoogleAccount: (googleAccount: string) => void;
   setRemindersOn: (remindersOn: boolean) => void;
   setTtiVariantId: (ttiVariantId: TtiVariantId) => void;
@@ -33,7 +31,6 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   customTokenizerUrl: '',
   customTokenizerConfigUrl: '',
   windows: DEFAULT_WINDOWS,
-  scanLookbackMonths: 1,
   googleAccount: '',
   remindersOn: true,
   ttiVariantId: DEFAULT_TTI_VARIANT,
@@ -64,14 +61,6 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setWindows: (windows) => {
     set({ windows });
     void persistSetting('windows', windows);
-  },
-  setScanLookbackMonths: (scanLookbackMonths) => {
-    const previous = useSettingsStore.getState().scanLookbackMonths;
-    set({ scanLookbackMonths });
-    void persistSetting('scanLookbackMonths', scanLookbackMonths);
-    if (scanLookbackMonths > previous) {
-      void markLookbackExpanded(scanLookbackMonths);
-    }
   },
   setGoogleAccount: (googleAccount) => {
     set({ googleAccount });

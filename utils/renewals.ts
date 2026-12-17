@@ -1,6 +1,6 @@
 import type { LedgerItem } from '@/types/ledger';
 import type { ParsedItem } from '@/types/llm-output';
-import type { IncomingMessage } from '@/utils/bank-parsers';
+import type { IncomingMessage } from '@/types/incoming-message';
 import type { ItemState } from '@/services/database';
 import { effectiveItem } from '@/utils/life-agenda';
 import { extractMessageDate } from '@/utils/message-date';

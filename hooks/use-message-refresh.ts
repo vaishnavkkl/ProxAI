@@ -66,36 +66,31 @@ export function useMessageRefresh() {
         }
       }
     } catch {
-      // Mail picker is optional. SMS still runs.
     }
 
     setProcessing(true);
     setWorkKind('scan');
     setProgress(0.02, 'Scanning this phone…');
-    setToast({ kind: 'info', message: 'Scanning SMS, Calendar, and subscription apps…' });
+    setToast({ kind: 'info', message: 'Checking calendar and screenshots…' });
 
     try {
       const result = await processRefreshMessages((progress, label) => {
         setProgress(progress, label);
       }, { skipMail: skipMailScan });
 
-      const found = result.transactions + result.events + result.subscriptions + (result.life ?? 0) + (result.screenshotItems ?? 0);
+      const found = result.events + (result.screenshotItems ?? 0);
       const extras = [
-        result.read ? `${result.read} SMS` : '',
-        result.calendar ? `${result.calendar} calendar` : '',
-        result.mail ? `${result.mail} calendar notices` : '',
-        result.subscriptions ? `${result.subscriptions} subs` : '',
+        result.events ? `${result.events} calendar` : '',
         result.screenshots ? `${result.screenshots} screenshots, ${result.screenshotItems ?? 0} new items` : '',
       ]
         .filter(Boolean)
         .join(', ');
       const read = extras ? ` ${extras}.` : '';
-      const again = result.moreHistory ? ' More SMS are still in those chats — tap Refresh again.' : '';
 
       if (found > 0) {
         setToast({
           kind: 'success',
-          message: `Found ${result.life ?? 0} life items, ${result.events} events, ${result.transactions} transactions.${read}${again}`,
+          message: `Found ${found} new items.${read}`,
         });
         return;
       }
@@ -103,16 +98,14 @@ export function useMessageRefresh() {
       if (result.skipReason) {
         setToast({
           kind: 'info',
-          message: `${result.skipReason}${read}${again}`,
+          message: `${result.skipReason}${read}`,
         });
         return;
       }
 
       setToast({
         kind: 'info',
-        message: result.moreHistory
-          ? `Read ${result.read ?? 0} SMS in this batch. Tap Refresh again for the rest.`
-          : `Read ${result.read ?? 0} SMS. Nothing new in SMS, Calendar, or apps.`,
+        message: 'No new calendar or screenshot items.',
       });
     } catch (error) {
       setToast({

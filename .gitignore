@@ -53,3 +53,8 @@ modules/**/ios/build/
 *.aar
 *.iml
 local.properties
+
+# Local release signing credentials and build artifacts
+/.local-signing/
+/releases/
+*.aab

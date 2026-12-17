@@ -2,8 +2,12 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { paintFeedback } from '@/utils/paint-feedback';
 import { isModelTimeout } from '@/services/model-deadline';
 import { useFocusEffect, useIsFocused, useNavigation } from 'expo-router';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import * as Clipboard from 'expo-clipboard';
+import { ChatAnswer } from '@/components/chat-answer';
+import { newsQuestion, searchWeb, type NewsItem } from '@/services/chat-news';
+import { readArticle } from '@/services/chat-article';
+import { Alert, FlatList, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { AppPressable as Pressable } from '@/components/app-pressable';
 import { LogoLoader as ActivityIndicator } from '@/components/logo-loader';
 import { ChatContextUsage, ChatTokenSpeed } from '@/components/chat-metrics';
@@ -20,6 +24,7 @@ import { ScreenBack } from '@/components/screen-back';
 import { useKeyboardInset } from '@/hooks/use-keyboard-inset';
 import {
     askCoach,
+    downloadSelectedModel,
     getModelAvailability,
     getModelRamState,
     interruptCoach,
@@ -28,30 +33,50 @@ import {
     unloadCoachSession,
 } from '@/services/llm-service';
 import { getCatalogModel, resolveModelSources, type ModelId } from '@/services/model-catalog';
-import { chatModelsForOcr, ensureChatModelForOcr } from '@/services/ocr-chat-model';
+import { useModelDownloadStore } from '@/store/model-download-store';
+import { chatModelsForOcr } from '@/services/ocr-chat-model';
 import { hasCachedSources } from '@/services/model-storage';
-import { useBudgetStore } from '@/store/budget-store';
 import { useCoachStore, type CoachBubble } from '@/store/coach-store';
-import { useEventStore } from '@/store/event-store';
-import { useLifeStore } from '@/store/life-store';
 import { useSettingsStore } from '@/store/settings-store';
-import { useSubscriptionStore } from '@/store/subscription-store';
-import { useTransactionStore } from '@/store/transaction-store';
 import { useUiStore } from '@/store/ui-store';
 import { borderRadius, colors, gradients, layout, spacing } from '@/styles';
 import { formatCoachTime } from '@/utils/coach-pin';
 import { chatSuggestions, latestSuggestionContext } from '@/utils/chat-suggestions';
-import { toInrText } from '@/utils/format-inr';
-import { summarizeMonth } from '@/utils/month-finance';
-import { relevantEvents } from '@/utils/relevant-events';
 import { bottomSafeInset } from '@/utils/safe-area';
-import { buildSpendPlan, coachDisplayedReply, coachOpenLife, coachSnapshot, fallbackCoachReply } from '@/utils/spend-coach';
 
-function keyExtractor(item: CoachBubble) {
-  return item.id;
+function keyExtractor(id: string) {
+  return id;
 }
 
+function ReplyProgress({ item }: { item: CoachBubble }) {
+  const [expanded, setExpanded] = useState(false);
+  const label = item.pending ? (item.text ? 'Writing' : 'Thinking')
+    : `Response details · ${((item.elapsedMs ?? 0) / 1000).toFixed(1)}s`;
+  return (
+    <View>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
+        accessibilityLabel={label} onPress={() => setExpanded(value => !value)}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 }}>
+        {item.pending ? <ActivityIndicator size="small" color={colors.primary[500]} />
+          : <Ionicons name="sparkles-outline" size={16} color={colors.primary[600]} />}
+        <AppText variant="labelSmall" style={{ color: colors.primary[600] }}>{label}</AppText>
+        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={15} color={colors.neutral[600]} />
+      </Pressable>
+      {expanded && <View accessibilityLiveRegion="polite" style={{ paddingBottom: spacing.md, gap: spacing.xs }}>
+        {item.steps?.map((step, i) => (
+          <AppText key={i} variant="caption" style={{ color: colors.neutral[700] }}>{i + 1}. {step}</AppText>
+        ))}
+      </View>}
+    </View>
+  );
+}
+
+type ReplyAction = (item: CoachBubble, action: 'retry' | 'continue' | 'summarize', source?: NewsItem) => void;
+const ReplyActions = createContext<ReplyAction | null>(null);
+
 const CoachBubbleRow = memo(function CoachBubbleRow({ item }: { item: CoachBubble }) {
+  const act = useContext(ReplyActions);
+  const latest = useCoachStore(s => s.messages.at(-1)?.id === item.id);
   const pinned = useCoachStore((s) => s.pins.some((pin) => pin.messageId === item.id));
   const togglePin = useCoachStore((s) => s.togglePin);
   const setToast = useUiStore((s) => s.setToast);
@@ -60,14 +85,34 @@ const CoachBubbleRow = memo(function CoachBubbleRow({ item }: { item: CoachBubbl
 
   return (
     <View style={user ? styles.userWrap : styles.botWrap}>
-      <AppText selectable={!item.pending} style={user ? styles.userText : styles.botText} variant="bodyRegular">
-        {user ? item.text : toInrText(item.text)}
-      </AppText>
+      {!user && item.steps?.length ? <ReplyProgress item={item} /> : null}
+      {user ? <AppText selectable={!item.pending} style={styles.userText}>{item.text}</AppText>
+        : item.text ? <ChatAnswer text={item.text} pending={item.pending} /> : null}
+      {item.sources?.map((source, index) => (
+        <Pressable key={source.url} accessibilityRole="button" disabled={!act} style={{ paddingVertical: spacing.sm }}
+          onPress={() => act?.(item, 'summarize', source)}>
+          <AppText variant="caption" style={{ color: colors.primary[600] }}>[{index + 1}] {source.date || source.url.split('/')[2]} - {source.title}  ·  Summarize</AppText>
+        </Pressable>
+      ))}
+      {!user && !item.pending && latest && (
+        <Pressable accessibilityRole="button" disabled={!act} onPress={() => act?.(item, 'continue')} style={styles.chip}>
+          <AppText variant="labelSmall">{item.truncated ? 'Continue response' : 'Continue'}</AppText>
+        </Pressable>
+      )}
       {item.pending ? null : user ? (
         when ? <AppText style={styles.userTime} variant="caption">{when}</AppText> : null
       ) : (
         <View style={styles.meta}>
           {when ? <AppText style={styles.botTime} variant="caption">{when}</AppText> : <View style={styles.metaGrow} />}
+          <Pressable accessibilityRole="button" accessibilityLabel="Copy response" style={styles.pinBtn}
+            onPress={() => void Clipboard.setStringAsync(item.text).then(() => setToast({ kind: 'success', message: 'Response copied.' }))
+              .catch(() => setToast({ kind: 'error', message: 'Could not copy the response.' }))}>
+            <Ionicons name="copy-outline" color={colors.neutral[600]} size={18} />
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Retry response" style={styles.pinBtn}
+            disabled={!act} onPress={() => act?.(item, 'retry')}>
+            <Ionicons name="refresh-outline" color={colors.neutral[600]} size={19} />
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={pinned ? 'Unpin from Home' : 'Pin a short summary to Home'}
@@ -93,49 +138,78 @@ const CoachBubbleRow = memo(function CoachBubbleRow({ item }: { item: CoachBubbl
   );
 });
 
-function renderBubble({ item }: { item: CoachBubble }) {
-  return <CoachBubbleRow item={item} />;
+const ThreadItem = memo(function ThreadItem({ id, index }: { id: string; index: number }) {
+  const message = useCoachStore(state => state.messages[index]);
+  return message?.id === id ? <CoachBubbleRow item={message} /> : null;
+});
+
+function renderBubble({ item, index }: { item: string; index: number }) {
+  return <ThreadItem id={item} index={index} />;
 }
 
 
 const CoachThread = memo(function CoachThread({ switching, switchLabel }: { switching: boolean; switchLabel: string }) {
-  const listRef = useRef<FlatList<CoachBubble>>(null);
+  const listRef = useRef<FlatList<string>>(null);
   const followEnd = useRef(true);
-  const messages = useCoachStore((s) => s.messages);
-  const busy = useCoachStore((s) => s.busy);
-  const status = useCoachStore((s) => s.status);
-  const lastMessage = messages[messages.length - 1];
-  const streaming = busy && lastMessage?.role === 'assistant' && lastMessage.text.length > 0;
-  useEffect(() => {
+  const dragging = useRef(false);
+  const [showLatest, setShowLatest] = useState(false);
+  const messageIds = useCoachStore(s => s.messageIds);
+  const latestUserId = useCoachStore(({ messages }) =>
+    messages.at(-1)?.role === 'user' ? messages.at(-1)?.id : messages.at(-2)?.id);
+  const scrollFrame = useRef<number | null>(null);
+  const followContent = useCallback(() => {
+    if (!followEnd.current || scrollFrame.current !== null) return;
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = null;
+      if (followEnd.current) listRef.current?.scrollToEnd({ animated: false });
+    });
+  }, []);
+  useEffect(() => () => {
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+    scrollFrame.current = null;
+  }, []);
+  const jumpToEnd = useCallback(() => {
+    dragging.current = false;
     followEnd.current = true;
-  }, [messages.length]);
+    setShowLatest(false);
+    listRef.current?.scrollToEnd({ animated: false });
+  }, []);
+  useEffect(() => {
+    const frame = requestAnimationFrame(jumpToEnd);
+    return () => cancelAnimationFrame(frame);
+  }, [latestUserId, jumpToEnd]);
   return (
+      <View style={styles.flex}>
         <FlatList
           ListEmptyComponent={
             <View style={styles.emptyCard}>
-              <AppText variant="h4">Ask about your day and plans</AppText>
+              <AppText variant="h4">Ask anything</AppText>
               <AppText style={styles.empty} variant="bodyRegular">
-                Your assistant reads tasks, travel, deliveries, and reminders from this phone. Money stays
-                in Finance. Replies stream as they are written. Pin a reply to keep a short summary on Home.
+                Ask a question, write something, or explore an idea. Pin a reply to keep a summary on Home.
               </AppText>
             </View>
           }
-          ListFooterComponent={!streaming && (busy || switching) ? <CoachTyping label={switching ? switchLabel : status} /> : null}
+          ListFooterComponent={switching ? <CoachTyping label={switchLabel} /> : null}
           contentContainerStyle={styles.thread}
-          data={messages}
+          data={messageIds}
           keyExtractor={keyExtractor}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          onContentSizeChange={() => {
-            if (followEnd.current) listRef.current?.scrollToEnd({ animated: false });
-          }}
-          onLayout={() => {
-            if (followEnd.current) listRef.current?.scrollToEnd({ animated: false });
+          onContentSizeChange={followContent}
+          onLayout={followContent}
+          onScrollBeginDrag={() => { dragging.current = true; followEnd.current = false; }}
+          onScrollEndDrag={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+            dragging.current = false;
+            followEnd.current = contentSize.height - layoutMeasurement.height - contentOffset.y < 48;
+            setShowLatest(!followEnd.current);
           }}
           onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-            followEnd.current = contentSize.height - layoutMeasurement.height - contentOffset.y < 100;
+            if (!dragging.current && !followEnd.current && contentSize.height - layoutMeasurement.height - contentOffset.y < 24) {
+              followEnd.current = true;
+              setShowLatest(false);
+            }
           }}
-          scrollEventThrottle={100}
+          scrollEventThrottle={32}
           initialNumToRender={12}
           maxToRenderPerBatch={6}
           windowSize={7}
@@ -143,6 +217,12 @@ const CoachThread = memo(function CoachThread({ switching, switchLabel }: { swit
           renderItem={renderBubble}
           style={styles.flex}
         />
+        {showLatest && <Pressable accessibilityRole="button" accessibilityLabel="Jump to latest message"
+          onPress={jumpToEnd} style={{ position: 'absolute', bottom: spacing.md, alignSelf: 'center',
+            backgroundColor: colors.primary[600], padding: spacing.md, borderRadius: 24 }}>
+          <Ionicons name="arrow-down" color={colors.neutral[0]} size={20} />
+        </Pressable>}
+      </View>
   );
 });
 
@@ -152,15 +232,9 @@ export function Coach({ tab = false }: { tab?: boolean }) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardInset();
   const released = useRef(false);
+  const searchController = useRef<AbortController | null>(null);
   const replyStopped = useRef(false);
   const leaveAction = useRef<{ type: string } | null>(null);
-  const items = useTransactionStore((s) => s.financeItems);
-  const events = useEventStore((s) => s.items);
-  const life = useLifeStore((s) => s.items);
-  const lifeStates = useLifeStore((s) => s.states);
-  const subscriptions = useSubscriptionStore((s) => s.items);
-  const salary = useBudgetStore((s) => s.salary);
-  const expenses = useBudgetStore((s) => s.expenses);
   const suggestionContext = useCoachStore((s) => latestSuggestionContext(s.messages));
   const busy = useCoachStore((s) => s.busy);
   const append = useCoachStore((s) => s.append);
@@ -181,6 +255,8 @@ export function Coach({ tab = false }: { tab?: boolean }) {
   const customTokenizerConfigUrl = useSettingsStore((s) => s.customTokenizerConfigUrl);
   const setModelId = useSettingsStore((s) => s.setModelId);
   const [draft, setDraft] = useState('');
+  const [web, setWeb] = useState(false);
+  const [apiKey, setApiKey] = useState('');
   const [focused, setFocused] = useState(false);
   const [picking, setPicking] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -193,8 +269,12 @@ export function Coach({ tab = false }: { tab?: boolean }) {
   const [stopping, setStopping] = useState(false);
 
   const catalog = getCatalogModel(modelId);
-  const summary = useMemo(() => summarizeMonth(items, salary, expenses), [items, salary, expenses]);
-  const plan = useMemo(() => buildSpendPlan(items, salary, expenses), [items, salary, expenses]);
+  const downloading = useModelDownloadStore((state) => state.kind !== null);
+  const chatActive = useRef(false);
+  const needsDownload = !!loadError && !hasCachedSources(resolveModelSources({
+    modelId, customModelUrl, customTokenizerUrl, customTokenizerConfigUrl,
+  }));
+  const actionLabel = needsDownload ? `Download · ${catalog.sizeHint}` : 'Retry loading model';
   const prompts = useMemo(() => chatSuggestions(suggestionContext), [suggestionContext]);
   const blocked = !isFocused || busy || isProcessing || switching || leaving || loadingModel || !!loadError;
   const canSend = !blocked && draft.trim().length > 0;
@@ -206,7 +286,7 @@ export function Coach({ tab = false }: { tab?: boolean }) {
     let active = true;
     let acquired = false;
     released.current = false;
-    ensureChatModelForOcr();
+    chatActive.current = true;
     useUiStore.getState().setModelInRam(getModelRamState().loaded);
     // Acquire immediately, before pending OCR asks or manual sends can run.
     void paintFeedback().then(() => {
@@ -234,6 +314,8 @@ export function Coach({ tab = false }: { tab?: boolean }) {
     });
     return () => {
       active = false;
+      chatActive.current = false;
+      searchController.current?.abort();
       setLoadingModel(true);
       if (released.current || !acquired) {
         return;
@@ -280,6 +362,7 @@ export function Coach({ tab = false }: { tab?: boolean }) {
     setDialog(null);
     setLeaving(true);
     interruptCoach();
+    setWeb(false);
     startNewChat();
     setDraft('');
     // Release the session through the inference queue without blocking navigation.
@@ -298,6 +381,7 @@ export function Coach({ tab = false }: { tab?: boolean }) {
   function confirmNewChat() {
     setDialog(null);
     interruptCoach();
+    setWeb(false);
     startNewChat();
     setDraft('');
     setToast({ kind: 'info', message: 'New chat. Earlier messages stay off this thread.' });
@@ -307,7 +391,8 @@ export function Coach({ tab = false }: { tab?: boolean }) {
     setPicking(true);
   }
 
-  async function chooseModel(id: ModelId) {
+  async function chooseModel(id: ModelId, download = false) {
+    if (useModelDownloadStore.getState().kind) return;
     if (busy || isProcessing || switching || loadingModel || leaving) {
       setToast({ kind: 'info', message: 'Wait for the current reply to finish before switching models.' });
       return;
@@ -324,22 +409,22 @@ export function Coach({ tab = false }: { tab?: boolean }) {
         customTokenizerConfigUrl,
       }),
     );
-    if (!onDisk) {
+    if (!onDisk && !download) {
       setModelId(id);
       setPicking(false);
-      setLoadError(`${getCatalogModel(id).label} is not on this phone. Download it in Settings first.`);
-      setToast({
-        kind: 'info',
-        message: `${getCatalogModel(id).label} is not on this phone. Download it in Settings, then it loads here.`,
-      });
+      setLoadError(`${getCatalogModel(id).label} is ready to download.`);
       return;
     }
     setPicking(false);
     setSwitching(true);
-    setSwitchLabel('Unloading the previous model…');
+    setSwitchLabel(onDisk ? 'Loading model…' : 'Starting download…');
     setModelId(id);
     try {
       await paintFeedback();
+      if (!onDisk) {
+        await downloadSelectedModel((_progress, label) => setSwitchLabel(label));
+        if (!chatActive.current || released.current || useSettingsStore.getState().modelId !== id) return;
+      }
       await switchOnDeviceModel((_progress, label) => {
         setSwitchLabel(label);
       });
@@ -350,7 +435,9 @@ export function Coach({ tab = false }: { tab?: boolean }) {
         message: `${getCatalogModel(id).label} is loaded on this phone.`,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not switch models.';
+      const message = error instanceof Error && error.message === 'stopped'
+        ? 'Download stopped. Tap Download to try again.'
+        : error instanceof Error ? error.message : 'Could not switch models.';
       setLoadError(message === 'unavailable' ? 'Needs the Android development build.' : message);
       setToast({
         kind: 'error',
@@ -363,7 +450,17 @@ export function Coach({ tab = false }: { tab?: boolean }) {
     }
   }
 
-  async function send(text: string) {
+  function sendDraft(text: string) {
+    if (!web) return void send(text);
+    const query = text.trim();
+    if (query.length > 600) return Alert.alert('Web search', 'Shorten the search query to 600 characters.');
+    Alert.alert('Search the web?', 'Send this query to ' + (apiKey ? 'Brave Search' : 'Wikipedia and Google News') + '?\n\n' + query, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Search', onPress: () => void send(query, true) },
+    ]);
+  }
+
+  async function send(text: string, online = false, previous?: CoachBubble, continuing = false, article = previous?.article) {
     const question = text.trim();
     if (!question || useCoachStore.getState().busy || loadingModel || loadError || leaving) {
       return;
@@ -380,28 +477,25 @@ export function Coach({ tab = false }: { tab?: boolean }) {
     const epoch = useCoachStore.getState().epoch;
     replyStopped.current = false;
     setStopping(false);
-    const userId = append('user', question, true).id;
-    setDraft('');
+    const messages = useCoachStore.getState().messages;
+    const index = previous ? messages.findIndex(m => m.id === previous.id) : -1;
+    const reuse = previous && index === messages.length - 1;
+    const prior = previous && !continuing ? messages.slice(0, index - 1) : messages;
+    const prefix = continuing && previous ? previous.text.trimEnd() + '\n' : '';
+    const userId = reuse ? messages[index - 1].id : append('user', question, true).id;
+    const assistantId = reuse ? previous.id : append('assistant', '', true, article).id;
+    if (reuse) useCoachStore.getState().resume(assistantId, prefix);
+    if (!previous && !article) { setDraft(''); setWeb(false); }
     setBusy(true);
-    setStatus(getModelRamState().loaded ? 'Preparing response…' : `Loading ${catalog.label}…`);
+    setStatus(`Using ${catalog.label} on this device`);
+    if (prior.length) setStatus('Preparing conversation context');
 
     // Let the pending bubble/loading indicator render before reading context.
     await paintFeedback();
     if (useCoachStore.getState().epoch !== epoch) return;
 
-    const openLife = coachOpenLife(life, lifeStates);
-    const snapshot = coachSnapshot({
-      plan,
-      categories: summary.categories,
-      transactions: items,
-      expenses,
-      subscriptions,
-      events: relevantEvents(events, lifeStates),
-      life: openLife,
-    }, question);
-    const prior = useCoachStore.getState().messages.slice(0, -1);
-    const fallback = fallbackCoachReply(plan, question, openLife);
-    let assistantId: string | null = null;
+    let sources: NewsItem[] | undefined = previous?.sources;
+    let limited = false;
 
     try {
       if (useCoachStore.getState().epoch !== epoch) {
@@ -409,27 +503,49 @@ export function Coach({ tab = false }: { tab?: boolean }) {
       }
       const availability = await getModelAvailability();
       const ready = availability.status === 'available';
+      let articlePrompt: string | undefined;
+      if ((online || (article && !continuing)) && ready) {
+        setStatus(article ? 'Reading article...' : 'Searching the web…');
+        const controller = new AbortController();
+        searchController.current = controller;
+        const timer = setTimeout(() => controller.abort(), article ? 24000 : 12000);
+        try {
+          if (replyStopped.current || !chatActive.current) throw new Error();
+          if (article) {
+            articlePrompt = await readArticle(article, controller.signal);
+            if (useCoachStore.getState().epoch === epoch) setStatus('Summarizing article excerpts...');
+          } else {
+            sources = await searchWeb(question, controller.signal, apiKey);
+            if (!sources.length) throw new Error('No search results. Try different keywords.');
+            if (useCoachStore.getState().epoch === epoch) setStatus(`Found ${sources.length} search results`);
+          }
+        } catch (error) {
+          throw error instanceof Error && error.message ? error : new Error('Web search failed.');
+        } finally {
+          clearTimeout(timer);
+          searchController.current = null;
+        }
+      }
+      if (useCoachStore.getState().epoch !== epoch) return;
+      if (replyStopped.current || !chatActive.current) throw new Error('Response stopped.');
       const reply = ready
         ? await askCoach(
-            question,
-            snapshot,
+            continuing ? 'Continue your last answer exactly where it stopped. Do not repeat previous sections. Original request: ' +
+              question.slice(0, 220) + '\nLast lines: ' + prefix.slice(-320)
+              : articlePrompt ?? (sources ? newsQuestion(question, sources) : question),
             (_progress, label) => {
               if (useCoachStore.getState().epoch === epoch) {
                 setStatus(label);
               }
             },
-            prior,
+            articlePrompt ? [] : prior,
             (streamed) => {
               if (useCoachStore.getState().epoch !== epoch) {
                 return;
               }
-              if (!assistantId) {
-                assistantId = useCoachStore.getState().append('assistant', streamed, true).id;
-                setStatus('');
-                return;
-              }
-              patch(assistantId, streamed);
+              patch(assistantId, prefix + streamed, sources);
             },
+            { retry: !!articlePrompt || (!!previous && !continuing), onLimit: () => { limited = true; } },
           )
         : '';
       if (useCoachStore.getState().epoch !== epoch) {
@@ -437,29 +553,27 @@ export function Coach({ tab = false }: { tab?: boolean }) {
       }
       const shown = replyStopped.current && !reply.trim()
         ? 'Response stopped.'
-        : coachDisplayedReply(reply, fallback, ready, availability.reason);
-      if (!assistantId) {
-        append('assistant', shown);
-      } else if (!reply.trim()) {
-        patch(assistantId, shown);
-      } else {
-        patch(assistantId, shown);
-      }
+        : reply.trim() || (ready ? 'Please retry or choose another model.' : availability.reason);
+      setStatus(replyStopped.current ? 'Stopped' : ready ? 'Response ready' : 'Model unavailable');
+      patch(assistantId, prefix && !reply.trim() ? prefix.trimEnd() : prefix + shown, sources);
+      if (limited || replyStopped.current) useCoachStore.getState().markTruncated(assistantId);
     } catch (error) {
       if (useCoachStore.getState().epoch !== epoch) {
         return;
       }
       const reason = error instanceof Error ? error.message : 'Could not run the on-device model.';
-      const text = isModelTimeout(error) ? reason : replyStopped.current ? 'Response stopped.' : coachDisplayedReply('', fallback, false, reason);
-      if (!assistantId) {
-        append('assistant', text);
-      } else {
-        patch(assistantId, text);
+      const text = isModelTimeout(error) ? reason : replyStopped.current ? 'Response stopped.' : reason;
+      setStatus(replyStopped.current ? 'Stopped' : 'Could not finish the response');
+      const partial = useCoachStore.getState().messages.at(-1)?.text || previous?.text;
+      patch(assistantId, partial || text, sources);
+      if (partial) {
+        useCoachStore.getState().markTruncated(assistantId);
+        setToast({ kind: 'info', message: text });
       }
     } finally {
       if (useCoachStore.getState().epoch === epoch) {
         useCoachStore.getState().finish(userId);
-        if (assistantId) useCoachStore.getState().finish(assistantId);
+        useCoachStore.getState().finish(assistantId);
         setStopping(false);
         setBusy(false);
         setStatus('');
@@ -468,19 +582,32 @@ export function Coach({ tab = false }: { tab?: boolean }) {
     }
   }
 
+  // Keep the context callback stable while the composer changes.
+  const sendRef = useRef(send);
+  useLayoutEffect(() => { sendRef.current = send; });
+  const handleReply = useCallback<ReplyAction>((item, action, source) => {
+    if (action === 'summarize' && source) {
+      void sendRef.current('Summarize this article: ' + source.title, false, undefined, false, source);
+      return;
+    }
+    const { messages, messageIds } = useCoachStore.getState();
+    const original = messages[messageIds.indexOf(item.id) - 1];
+    if (original?.role === 'user') void sendRef.current(original.text, false, item, action === 'continue');
+  }, []);
+
   return (
     <SafeAreaView edges={['top']} style={styles.safe}>
       <View style={styles.bar}>
         {!tab && <ScreenBack accessibilityLabel="Go back" />}
         <Pressable
-          accessibilityHint="Opens models on this phone or marks one to download in Settings"
-          accessibilityLabel={`${catalog.label}. ${modelInRam ? 'Loaded in RAM' : 'Not loaded'}. Tap to switch`}
+          accessibilityHint="Choose a saved model or download a new one"
+          accessibilityLabel={`${catalog.label}. ${modelInRam && !loadError ? 'Loaded in RAM' : 'Not loaded'}. Tap to switch`}
           accessibilityRole="button"
-          disabled={switching || loadingModel || leaving}
+          disabled={downloading || switching || loadingModel || leaving}
           onPress={openPicker}
           style={styles.titleCopy}>
           <View style={styles.titleRow}>
-            <View style={[styles.live, modelInRam ? styles.liveOn : styles.liveOff]} />
+            <View style={[styles.live, modelInRam && !loadError ? styles.liveOn : styles.liveOff]} />
             <AppText numberOfLines={1} variant="h3">
               {catalog.label}
             </AppText>
@@ -497,7 +624,7 @@ export function Coach({ tab = false }: { tab?: boolean }) {
               {switchLabel || 'Unloading the previous model…'}
             </AppText>
           ) : (
-            <ModelRamCaption loadBytes={catalog.modelBytes} loaded={modelInRam} paused={busy || switching} />
+            <ModelRamCaption loadBytes={catalog.modelBytes} loaded={modelInRam && !loadError} paused={busy || switching} />
           )}
         </Pressable>
         <ChatTokenSpeed />
@@ -518,14 +645,12 @@ export function Coach({ tab = false }: { tab?: boolean }) {
         onClose={() => {
           setPicking(false);
         }}
-        title="On this phone"
+        title="Chat models"
         visible={picking}>
-        <AppText variant="bodyRegular">
-          {ocrLanguage === 'ml'
-            ? 'Malayalam OCR is on, so only Malayalam models are listed for chat. Others stay in Settings after you switch image text back to English.'
-            : 'Models already on this phone load immediately. Others stay selected until you download them in Settings. No internet is required to switch a saved model.'}
-        </AppText>
-        {chatModels.filter((item) => item.id !== 'custom').map((item) => {
+        <AppText variant="bodyRegular">Choose a saved model to load it, or select a new one to review its download size.</AppText>
+        {chatModels.filter((item) => item.id !== 'custom' || resolveModelSources({
+          modelId: item.id, customModelUrl, customTokenizerUrl, customTokenizerConfigUrl,
+        })).map((item) => {
             const active = item.id === modelId;
             const onDisk = hasCachedSources(
               resolveModelSources({
@@ -555,7 +680,7 @@ export function Coach({ tab = false }: { tab?: boolean }) {
                   </AppText>
                 </View>
                 {active ? (
-                  <View style={[styles.live, modelInRam && onDisk ? styles.liveOn : styles.liveOff]} />
+                  <View style={[styles.live, modelInRam && !loadError && onDisk ? styles.liveOn : styles.liveOff]} />
                 ) : onDisk ? (
                   <Ionicons color={colors.primary[600]} name="phone-portrait-outline" size={18} />
                 ) : (
@@ -567,30 +692,35 @@ export function Coach({ tab = false }: { tab?: boolean }) {
       </AppBottomSheet> : null}
 
       <View style={[styles.flex, { paddingBottom: keyboard }]}>
-        <CoachThread switching={switching || loadingModel} switchLabel={loadingModel ? loadLabel : switchLabel} />
+        <ReplyActions.Provider value={blocked ? null : handleReply}>
+          <CoachThread switching={switching || loadingModel} switchLabel={loadingModel ? loadLabel : switchLabel} />
+        </ReplyActions.Provider>
 
         {loadError && !switching ? (
           <View style={styles.loadError}>
             <AppText accessibilityRole="alert" style={styles.modelOff} variant="bodySmall">{loadError}</AppText>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Retry loading model"
-              disabled={busy || isProcessing || loadingModel || leaving}
-              onPress={() => void chooseModel(modelId)}
+              accessibilityLabel={actionLabel}
+              disabled={downloading || busy || isProcessing || loadingModel || leaving}
+              onPress={() => void chooseModel(modelId, needsDownload)}
               style={styles.chip}>
-              <AppText variant="labelSmall">Retry loading model</AppText>
+              <AppText variant="labelSmall">{downloading ? 'Download in progress…' : actionLabel}</AppText>
             </Pressable>
           </View>
         ) : null}
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={styles.chipsViewport} contentContainerStyle={styles.chips}>
+          {web && <Pressable accessibilityRole="button" accessibilityLabel="Remove web search" onPress={() => setWeb(false)} style={styles.chip}>
+            <AppText variant="labelSmall">Web search on (remove)</AppText>
+          </Pressable>}
           {prompts.map((prompt) => (
             <Pressable
               accessibilityRole="button"
               disabled={blocked}
               key={prompt}
               onPress={() => {
-                void send(prompt);
+                sendDraft(prompt);
               }}
               style={[styles.chip, blocked ? styles.chipOff : undefined]}>
               <AppText style={blocked ? styles.chipLabelOff : undefined} variant="labelSmall">
@@ -602,7 +732,7 @@ export function Coach({ tab = false }: { tab?: boolean }) {
 
         <ChatContextUsage />
         <View style={[styles.composer, focused ? styles.composerOn : undefined, { marginBottom: composerPad }]}>
-          <ChatOcrButton disabled={blocked} onAsk={setPendingAsk} />
+          <ChatOcrButton disabled={blocked} onAsk={setPendingAsk} web={web} onWeb={setWeb} apiKey={apiKey} onKey={setApiKey} />
           <TextInput
             accessibilityLabel="Ask the assistant"
             editable={!switching && !isProcessing && !leaving}
@@ -627,10 +757,11 @@ export function Coach({ tab = false }: { tab?: boolean }) {
               if (busy) {
                 setStopping(true);
                 replyStopped.current = true;
+                searchController.current?.abort();
                 interruptCoach();
                 return;
               }
-              void send(draft);
+              sendDraft(draft);
             }}
             style={[styles.send, busy ? styles.sendStop : canSend ? styles.sendOn : styles.sendOff]}>
             {stopping ? <ActivityIndicator color={colors.neutral[0]} size="small" /> : busy ? (
@@ -768,9 +899,6 @@ const styles = StyleSheet.create({
   },
   userText: {
     color: colors.neutral[0],
-  },
-  botText: {
-    color: colors.neutral[900],
   },
   meta: {
     flexDirection: 'row',

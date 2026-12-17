@@ -51,19 +51,11 @@ public class FinlifeNativeModule: Module {
       ]
     }
 
-    AsyncFunction("getTodaysInbox") { () -> [[String: String]] in
-      []
-    }
-
     AsyncFunction("getCalendarEvents") { (_ startMillis: Double, _ endMillis: Double, _ limit: Double, _ account: String) -> [[String: String]] in
       []
     }
 
     AsyncFunction("getCalendarAccounts") { () -> [String] in
-      []
-    }
-
-    AsyncFunction("filterInstalledPackages") { (_ packages: [String]) -> [String] in
       []
     }
 

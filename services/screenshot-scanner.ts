@@ -10,10 +10,9 @@ import { useEventStore } from '@/store/event-store';
 import { useLifeStore } from '@/store/life-store';
 import { useSettingsStore } from '@/store/settings-store';
 import { useSubscriptionStore } from '@/store/subscription-store';
-import { useTransactionStore } from '@/store/transaction-store';
 import type { NativeScreenshot } from '@/modules/finlife-native';
 import type { LedgerItem } from '@/types/ledger';
-import type { IncomingMessage } from '@/utils/bank-parsers';
+import type { IncomingMessage } from '@/types/incoming-message';
 import type { ParsedItem } from '@/types/llm-output';
 import { extractScreenshotResult } from '@/utils/screenshot-extraction';
 import { isUpcomingPlan } from '@/utils/information';
@@ -91,7 +90,7 @@ export async function listScreenshotScans(month: Date): Promise<ScreenshotScan[]
 }
 
 function ledgerBySource(sourceId: string): LedgerItem[] {
-  return [useTransactionStore.getState(), useEventStore.getState(), useSubscriptionStore.getState(), useLifeStore.getState()]
+  return [useEventStore.getState(), useSubscriptionStore.getState(), useLifeStore.getState()]
     .flatMap((state) => state.items.filter((item) => item.sourceId === sourceId));
 }
 
@@ -99,11 +98,11 @@ async function removeDerived(ids: string[]) {
   if (!ids.length) return;
   const db = await getDb();
   for (const id of ids) {
-    for (const table of ['transactions', 'events', 'subscriptions', 'life_items', 'ledger_details']) {
+    for (const table of ['events', 'subscriptions', 'life_items', 'ledger_details']) {
       await db.runAsync(`DELETE FROM ${table} WHERE id = ?`, [id]);
     }
   }
-  for (const state of [useTransactionStore.getState(), useEventStore.getState(), useSubscriptionStore.getState()]) {
+  for (const state of [useEventStore.getState(), useSubscriptionStore.getState()]) {
     state.replaceAll(state.items.filter((item) => !ids.includes(item.id)));
   }
   const life = useLifeStore.getState();
@@ -129,7 +128,7 @@ export async function scanScreenshots(month = new Date(), onProgress: (label: st
     while (true) {
       const assets = await native.getScreenshotPage!(since, until, after, folders);
       if (!assets.length) break;
-      const knownBefore = new Set([useTransactionStore.getState(), useEventStore.getState(), useSubscriptionStore.getState(), useLifeStore.getState()].flatMap((state) => state.items.map((item) => item.id)));
+      const knownBefore = new Set([useEventStore.getState(), useSubscriptionStore.getState(), useLifeStore.getState()].flatMap((state) => state.items.map((item) => item.id)));
       const page: ShotWork[] = [];
       for (const asset of assets) {
         after = Number(asset.id);
@@ -175,7 +174,7 @@ export async function scanScreenshots(month = new Date(), onProgress: (label: st
         const items = [...work.regexItems, ...llmItems.filter((item) => !work.regexItems.some((row) => row.id === item.id))];
         const removed = (work.saved?.itemIds ?? []).filter((id) => !items.some((item) => item.id === id) && !useLifeStore.getState().states[id]);
         await removeDerived(removed);
-        const stores = [useTransactionStore.getState(), useEventStore.getState(), useSubscriptionStore.getState(), useLifeStore.getState()];
+        const stores = [useEventStore.getState(), useSubscriptionStore.getState(), useLifeStore.getState()];
         if (work.regexItems.length) await persistParsedBatch({ items: work.regexItems, processed: [] });
         const corrected = (work.saved?.itemIds ?? []).filter((id) => !items.some((item) => item.id === id) && useLifeStore.getState().states[id]);
         const record: ScreenshotScan = { ...work.asset, hash: work.hash, text: work.text, itemIds: [...items.map((item) => item.id), ...corrected], parser: PARSER_VERSION, ocrVersion: version };

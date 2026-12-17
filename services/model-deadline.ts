@@ -7,8 +7,9 @@ export const REFRESH_TIMEOUT_MESSAGE = 'Refresh stopped because processing this 
 export const MODEL_DRAINING_MESSAGE = 'The previous model process is still stopping. You can leave this screen and try again shortly.';
 let draining = false;
 export function isModelTaskDraining() { return draining; }
+export const CHAT_TIMEOUT_MESSAGE = 'The reply reached the three-minute time limit.';
 export function isModelTimeout(error: unknown) {
-  return error instanceof Error && [MODEL_TIMEOUT_MESSAGE, REFRESH_TIMEOUT_MESSAGE, MODEL_DRAINING_MESSAGE].includes(error.message);
+  return error instanceof Error && [MODEL_TIMEOUT_MESSAGE, REFRESH_TIMEOUT_MESSAGE, MODEL_DRAINING_MESSAGE, CHAT_TIMEOUT_MESSAGE].includes(error.message);
 }
 
 /** Release the UI at the deadline, but keep native work serialized until it actually stops. */

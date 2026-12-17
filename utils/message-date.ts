@@ -27,7 +27,7 @@ export function isWithinUpcomingWindow(
   return day >= localDay(now) && day <= upcomingDayLimit(now, months);
 }
 
-// Resolve relative dates against receipt time, never the day an old SMS is scanned.
+// Resolve relative dates against receipt time, never the day an old screenshot is scanned.
 // A missing or invalid date stays unknown instead of becoming a fabricated deadline.
 export function extractMessageDate(body: string, received: string | number): string | null {
   const base = typeof received === 'number' ? new Date(received) : parseLocalDate(received);
